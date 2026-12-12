@@ -1,0 +1,26 @@
+{
+  "name": "starrycrypt-pqc",
+  "version": "2.0.0",
+  "description": "Self-contained browser benchmark for the NIST-standardized ML-KEM-768 key encapsulation mechanism, combined with classical X25519 and HKDF-SHA-256. Implements the hybrid combiner defined in [draft-ietf-tls-ecdhe-mlkem-04](https://www.ietf.org/archive/id/draft-ietf-tls-ecdhe-mlkem-04.txt).",
+  "main": "index.js",
+  "scripts": {
+    "serve": "node scratch/server.js",
+    "test": "node --experimental-vm-modules --no-warnings --test tests/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Samin-yasar/Starrycrypt-PQC-Research.git"
+  },
+  "keywords": [],
+  "author": "Samin Yasar",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Samin-yasar/Starrycrypt-PQC-Research/issues"
+  },
+  "homepage": "https://github.com/Samin-yasar/Starrycrypt-PQC-Research#readme",
+  "dependencies": {
+    "@noble/post-quantum": "^0.6.1",
+    "selenium-webdriver": "^4.43.0"
+  }
+}

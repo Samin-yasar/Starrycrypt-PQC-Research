@@ -11,13 +11,13 @@ import csv
 import urllib.request
 from datetime import datetime
 
-SUPABASE_URL = "https://bcwdpzwsgirhgojkroga.supabase.co"
-ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJjd2RwendzZ2lyaGdvamtyb2dhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc0OTk0MDcsImV4cCI6MjA5MzA3NTQwN30.t8l5kvMDGoSzUuJTmNrKwm-jhFOl6vU23TN1wzN4b_o"
+SUPABASE_URL = "https://YOUR_PROJECT_REF.supabase.co"
+ANON_KEY = "YOUR_SUPABASE_ANON_KEY"
 
 def fetch_all_records():
     headers = {
-        "apikey": ANON_KEY,
-        "Authorization": f"Bearer {ANON_KEY}",
+        "apikey": REDACTED,
+        "Authorization": REDACTED"Bearer {ANON_KEY}",
         "Content-Type": "application/json"
     }
     

@@ -119,17 +119,6 @@ def fig1_ct_ttest():
 #  Figure 2 — WASM vs. Pure JS Box Plot
 # ═════════════════════════════════════════════════════════════════════════════
 def fig2_boxplot_wasm_vs_js(df):
-    """
-    Figure 2 — WASM vs. Pure-JS Total Handshake Latency Box Plot.
-
-    Log-scaled box plot comparing the total handshake latency distributions
-    for the WASM (Emscripten/PQClean) and Pure-JS (@noble/post-quantum)
-    implementations. The log scale is necessary because both distributions
-    are right-skewed; the arithmetic mean is inflated by outlier devices.
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame (outliers excluded).
-    """
     print('[Fig 2] WASM vs. Pure JS box plot...')
     wasm = df[df['implementation'] == 'wasm']['total_handshake_mean'].dropna()
     js   = df[df['implementation'] == 'pure-js']['total_handshake_mean'].dropna()
@@ -149,19 +138,6 @@ def fig2_boxplot_wasm_vs_js(df):
 #  Figure 3 — Per-Phase Timing Breakdown
 # ═════════════════════════════════════════════════════════════════════════════
 def fig3_timing_breakdown(df):
-    """
-    Figure 3 — Per-Phase Timing Breakdown (Stacked Bar).
-
-    Stacked bar chart showing the mean contribution of each ML-KEM-768 phase
-    (KeyGen, Encaps, Decaps) to the total handshake latency for both
-    implementations. Each phase uses a distinct hatch pattern for B&W
-    compatibility. Note that the bars represent only the ML-KEM phases;
-    X25519, HKDF, and AES-GCM overhead is shown implicitly as the gap
-    between the stacked total and the total handshake latency in Fig 2.
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame (outliers excluded).
-    """
     print('[Fig 3] Timing breakdown...')
     cols    = ['mlkem_keygen_mean', 'mlkem_encaps_mean', 'mlkem_decaps_mean']
     labels  = ['KeyGen', 'Encaps', 'Decaps']
@@ -183,17 +159,6 @@ def fig3_timing_breakdown(df):
 #  Figure 4 — Hardware Tier Bars
 # ═════════════════════════════════════════════════════════════════════════════
 def fig4_hardware_tier_bars(df):
-    """
-    Figure 4 — Latency by Hardware Tier (Grouped Bar ± 95% CI).
-
-    Grouped bars with 95% CI error caps showing mean handshake latency for
-    three hardware tiers (Budget < 150 MIPS, Mid-Range 150-400 MIPS,
-    Flagship > 400 MIPS) for both implementations side by side. The tier
-    boundaries are defined in main() via ``device_tier``.
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame with ``device_tier`` column.
-    """
     print('[Fig 4] Hardware tier bars...')
     tier_order = ['Budget', 'Mid-Range', 'Flagship']
     impls  = ['wasm', 'pure-js']
@@ -203,9 +168,9 @@ def fig4_hardware_tier_bars(df):
     for i, (impl, color, hatch) in enumerate(zip(impls, [WASM_COLOR, JS_COLOR], ['///', '...'])):
         means, errs = [], []
         for t in tier_order:
-            sub = df[(df['implementation'] == impl) & (df['device_tier'] == t)]['total_handshake_mean']
-            means.append(sub.mean() if len(sub) else 0)
-            errs.append(ci95(sub) if len(sub) > 1 else 0)
+            sub = df[(df['implementation'] == impl) & (df['device_tier'] == t)]
+            means.append(sub['total_handshake_mean'].mean() if len(sub) else 0)
+            errs.append(get_ci_error(sub) if len(sub) > 1 else 0)
         ax.bar(x + i * width, means, width, yerr=errs, capsize=3, label=impl.upper(), color=color, alpha=0.85, hatch=hatch)
     ax.set_xticks(x + width / 2)
     ax.set_xticklabels(tier_order)
@@ -217,24 +182,15 @@ def fig4_hardware_tier_bars(df):
 #  Figure 5 — WASM Capabilities
 # ═════════════════════════════════════════════════════════════════════════════
 def fig5_wasm_capabilities(df):
-    """
-    Figure 5 — WebAssembly Feature Availability Across Session Devices.
-
-    Bar chart showing the percentage of WASM-implementation sessions that
-    reported each WASM feature flag (SIMD, Threads, Bulk Memory) as
-    supported. Rates are computed over all WASM sessions in ``df``.
-
-    Design note: The Safari non-SIMD paradox (Safari reporting no SIMD yet
-    performing faster than many SIMD-capable devices) is discussed in the
-    paper's Section 5.3 and the Fig 5 caption, not shown here graphically.
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame (outliers excluded).
-    """
     print('[Fig 5] WASM capabilities...')
     features = ['wasm_simd', 'wasm_threads', 'wasm_bulk_memory']
     feat_labels = ['SIMD', 'Threads', 'Bulk Memory']
-    avail = [df[f].sum() / len(df) * 100 for f in features]
+    # Filter only WASM runs for WASM capabilities chart
+    wasm_only = df[df['implementation'] == 'wasm']
+    if len(wasm_only) == 0:
+        print("  Skipping Fig 5: no WASM runs available")
+        return
+    avail = [wasm_only[f].sum() / len(wasm_only) * 100 for f in features]
     fig, ax1 = plt.subplots(figsize=(4, 3.5))
     ax1.bar(feat_labels, avail, color=[WASM_COLOR, JS_COLOR, ACCENT_1], alpha=0.85, hatch=['///', '...', 'xxx'])
     ax1.set_ylabel('Support (%)')
@@ -246,17 +202,6 @@ def fig5_wasm_capabilities(df):
 #  Figure 6 — Browser Engine
 # ═════════════════════════════════════════════════════════════════════════════
 def fig6_browser_engine(df):
-    """
-    Figure 6 — WASM Latency by JS Engine (Box Plot, Log Scale).
-
-    Compares total handshake latency distributions across three JS engines —
-    WebKit (Safari), Blink (Chrome/Edge/Brave), and Gecko (Firefox) — for
-    WASM-implementation sessions. The engine is inferred from browser_name
-    using a simple mapping; unknown browsers are excluded.
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame (outliers excluded).
-    """
     print('[Fig 6] Browser engine...')
     engine_map = {'Safari': 'WebKit', 'Chrome': 'Blink', 'Firefox': 'Gecko', 'Google Chrome': 'Blink'}
     wasm = df[df['implementation'] == 'wasm'].copy()
@@ -275,26 +220,15 @@ def fig6_browser_engine(df):
 #  Figure 7 — Mobile vs Desktop
 # ═════════════════════════════════════════════════════════════════════════════
 def fig7_mobile_vs_desktop(df):
-    """
-    Figure 7 — Mobile vs. Desktop Latency Comparison (Grouped Bar ± 95% CI).
-
-    Grouped bars with 95% CI error caps comparing mean handshake latency for
-    mobile and desktop devices across both WASM and Pure-JS implementations.
-    Confirms the expected 2–4x mobile penalty and quantifies how much of it
-    is attributable to CPU speed (compare with Fig 4 MIPS tiers).
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame (outliers excluded).
-    """
     print('[Fig 7] Mobile vs Desktop...')
     impls = ['wasm', 'pure-js']
     fig, ax = plt.subplots(figsize=(5, 4))
     x = np.arange(2)
     width = 0.35
     for i, (impl, color) in enumerate(zip(impls, [WASM_COLOR, JS_COLOR])):
-        m = df[(df['implementation'] == impl) & (df['device_type'] == 'mobile')]['total_handshake_mean'].dropna()
-        d = df[(df['implementation'] == impl) & (df['device_type'] == 'desktop')]['total_handshake_mean'].dropna()
-        ax.bar(x + i*width, [m.mean(), d.mean()], width, yerr=[ci95(m), ci95(d)], capsize=3, label=impl.upper(), color=color)
+        m = df[(df['implementation'] == impl) & (df['device_type'] == 'mobile')]
+        d = df[(df['implementation'] == impl) & (df['device_type'] == 'desktop')]
+        ax.bar(x + i*width, [m['total_handshake_mean'].mean(), d['total_handshake_mean'].mean()], width, yerr=[get_ci_error(m), get_ci_error(d)], capsize=3, label=impl.upper(), color=color)
     ax.set_xticks(x + width/2)
     ax.set_xticklabels(['Mobile', 'Desktop'])
     ax.set_ylabel('Mean Latency (ms)')
@@ -305,19 +239,6 @@ def fig7_mobile_vs_desktop(df):
 #  Figure 8 — Latency vs MIPS
 # ═════════════════════════════════════════════════════════════════════════════
 def fig8_latency_vs_mips(df):
-    """
-    Figure 8 — Latency vs. Baseline MIPS (Log–Log Scatter).
-
-    Log–log scatter plot of total handshake latency against the device's
-    baseline MIPS score (xorshift throughput, measured in mlkem768-wrapper.js
-    _measureBaselineMips()). Both axes use log scale to linearize the inverse
-    relationship. Points are coloured by implementation (WASM = blue,
-    Pure-JS = orange). A strong negative correlation confirms that MIPS is
-    a useful normalization factor for cross-device latency comparison.
-
-    Args:
-        df (pd.DataFrame): Cleaned telemetry DataFrame (outliers excluded).
-    """
     print('[Fig 8] Latency vs MIPS...')
     fig, ax = plt.subplots(figsize=(5.5, 4))
     for impl, color in [('wasm', WASM_COLOR), ('pure-js', JS_COLOR)]:
@@ -330,12 +251,63 @@ def fig8_latency_vs_mips(df):
     ax.legend()
     save(fig, 'fig8_latency_vs_mips')
 
+# ═════════════════════════════════════════════════════════════════════════════
+#  Figure 9 — Fine-Grained 11-Phase Breakdown (v3 Enriched Schema)
+# ═════════════════════════════════════════════════════════════════════════════
+def fig9_detailed_phases(df):
+    print('[Fig 9] Detailed phase breakdown...')
+    phase_cols = [
+        'wasm_instantiation_mean', 'malloc_mean', 'boundary_mean',
+        'mlkem_keygen_mean', 'mlkem_encaps_mean', 'mlkem_decaps_mean',
+        'x25519_keygen_mean', 'x25519_derive_mean', 'hkdf_mean',
+        'aes_gcm_encrypt_mean', 'aes_gcm_decrypt_mean'
+    ]
+    labels = [
+        'WASM Inst.', 'malloc', 'Boundary',
+        'ML-KEM KeyGen', 'ML-KEM Encaps', 'ML-KEM Decaps',
+        'X25519 KeyGen', 'X25519 Derive', 'HKDF',
+        'AES Encrypt', 'AES Decrypt'
+    ]
+    
+    # Check if columns exist
+    missing = [col for col in phase_cols if col not in df.columns]
+    if missing:
+        print(f"  Skipping Fig 9: missing columns {missing} (v2 data)")
+        return
+        
+    impls = ['wasm', 'pure-js']
+    fig, ax = plt.subplots(figsize=(6, 4.5))
+    x = np.arange(len(impls))
+    bottom = np.zeros(len(impls))
+    
+    # Generate 11 colors for the phases
+    colors = plt.cm.tab20(np.linspace(0, 1, len(phase_cols)))
+    
+    for col, label, color in zip(phase_cols, labels, colors):
+        vals = [df[df['implementation'] == impl][col].dropna().mean() for impl in impls]
+        vals = [v if not np.isnan(v) else 0.0 for v in vals]
+        ax.bar(x, vals, bottom=bottom, label=label, color=color, edgecolor='white', linewidth=0.5, width=0.5)
+        bottom += np.array(vals)
+        
+    ax.set_xticks(x)
+    ax.set_xticklabels(['WASM (this work)', 'Pure JS (@noble)'])
+    ax.set_ylabel('Mean Latency (ms)')
+    ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=8)
+    save(fig, 'fig9_detailed_phases')
+
 def main():
     data_file = find_data_file()
+    print(f"Loading telemetry file: {data_file}")
     df = pd.read_csv(data_file)
+    
+    # Filter to warm benchmark mode if mode column is present
+    if 'benchmark_mode' in df.columns:
+        df = df[df['benchmark_mode'] == 'warm'].copy()
+        
     # Exclude Chrome 87 outlier per manuscript policy
     is_c87 = (df['browser_name'] == 'Chrome') & (df['browser_version'].astype(str).str.startswith('87')) & (df['os_name'] == 'macOS')
     df = df[~is_c87].copy()
+    
     def get_tier(row):
         mips = row.get('baseline_mips', 0)
         if pd.isna(mips) or mips < 150: return 'Budget'
@@ -351,6 +323,7 @@ def main():
     fig6_browser_engine(df)
     fig7_mobile_vs_desktop(df)
     fig8_latency_vs_mips(df)
+    fig9_detailed_phases(df)
 
 if __name__ == '__main__':
     main()

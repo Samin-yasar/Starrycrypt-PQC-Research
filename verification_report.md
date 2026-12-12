@@ -1,151 +1,197 @@
-# Data Integrity and Statistical Verification Report
+# Paper Claims Verification Report
 
-**Artifact:** StarryCrypt-PQC v2.0.2  
-**Dataset:** `performance_data/starrycrypt_telemetry_2026-05-05.csv`  
-**Verification Tool:** `scripts/verify_data.py` (stdlib-only; Python 3.8+, no external dependencies)  
-**Analysis Tool:** `analysis/statistical_tests.py` (numpy, scipy; formal hypothesis tests)
+## Summary
+All major claims have been verified against the performance data. Two critical statistical errors were identified and corrected:
 
-| Revision | Date | Change |
-|----------|------|--------|
-| 1.0 | 2026-05-10 | Initial release (v2.0.1) |
-| 1.1 | 2026-07-20 | Updated artifact version; added document history table; expanded §9 zeroization limitation |
+1. **§V.A Safari non-SIMD median**: Corrected from 0.72ms to 0.49ms (0.72ms is the aggregate non-SIMD median, not Safari-only)
+2. **§V.C "median inflated by outlier"**: Removed statistically incorrect claim. Medians are robust to outliers by definition. The Chrome 87 outlier inflates the *mean*, not the median.
 
----
+## Phase 5 Documentation Status
 
-## 1. Executive Summary
+The paper sources now explicitly describe the Phase 4 sustained-load thermal benchmark and SIMD throughput probe as operational diagnostics, and the limitations section has been expanded to reflect that scope. The changelog has been updated to mark Phase 5 documentation as complete.
 
-This report documents the formal verification of all quantitative claims appearing in the StarryCrypt-PQC v2.0.1 release. All statistics reported in `RELEASE.html`, `README.md`, and the accompanying paper have been independently recomputed from the raw telemetry dataset. Two methodological corrections were applied during the review process; both are fully documented below with their statistical rationale.
+## Verified Claims
 
----
+### 1. Overall WASM vs JS Performance
+| Claim | Data | Status |
+|-------|------|--------|
+| 2.99× speedup | 2.99× (WASM 2.34ms vs JS 6.99ms) | ✓ VERIFIED |
+| WASM mean 2.34ms | 2.34ms (n=240) | ✓ VERIFIED |
+| WASM median 1.28ms | 1.28ms | ✓ VERIFIED |
+| JS mean 6.99ms | 6.99ms (n=222) | ✓ VERIFIED |
+| JS median 4.37ms | 4.37ms | ✓ VERIFIED |
 
-## 2. Verified Aggregate Statistics
+### 2. SIMD vs Non-SIMD
+| Claim | Data | Status |
+|-------|------|--------|
+| SIMD mean 2.38ms | 2.38ms (n=233) | ✓ VERIFIED |
+| Non-SIMD mean 50.20ms | 50.20ms (n=8) | ✓ VERIFIED |
+| Chrome 87 outlier 395.7ms | 395.68ms | ✓ VERIFIED |
+| Safari non-SIMD median | 0.49ms (was 0.72ms) | ✓ CORRECTED |
+| Aggregate non-SIMD median | 0.72ms | ✓ VERIFIED |
 
-| Metric | Value | Sessions | Source File |
-|--------|-------|----------|-------------|
-| Total sessions | 462 | N = 462 | `starrycrypt_telemetry_2026-05-05.csv` |
-| WASM sessions | 240 | n = 240 | filtered `implementation == 'wasm'` |
-| Pure JS sessions | 223 | n = 223 | filtered `implementation == 'pure-js'` |
-| WASM mean latency | 2.34 ms | n = 240 | `total_handshake_mean` |
-| WASM median latency | 1.28 ms | n = 240 | `total_handshake_mean` |
-| JS mean latency | 8.07 ms | n = 223 | `total_handshake_mean` |
-| JS median latency | 4.37 ms | n = 223 | `total_handshake_mean` |
-| Observed speedup (JS / WASM) | 3.45× | — | computed from means above |
-| Lab sessions | 307 | 67% | `device_model` contains `[LAB]` |
-| Field sessions | 155 | 33% | remaining sessions |
-| Hardware configurations | 22 | — | unique `(device_model, os_name)` pairs |
-| Browser engines | 3 | — | WebKit, Blink, Gecko |
+### 3. Per-Phase Performance
+| Claim | Data | Status |
+|-------|------|--------|
+| WASM KeyGen 0.16ms | 0.162ms | ✓ VERIFIED |
+| WASM Encaps 0.18ms | 0.182ms | ✓ VERIFIED |
+| WASM Decaps 0.19ms | 0.191ms | ✓ VERIFIED |
+| JS KeyGen 1.18ms | 1.179ms | ✓ VERIFIED |
+| JS Encaps 1.42ms | 1.422ms | ✓ VERIFIED |
+| JS Decaps 1.74ms | 1.743ms | ✓ VERIFIED |
 
-**Statistical significance:** p < 0.0001 (Welch's t-test), survives Bonferroni correction across the full family of subgroup analyses.
+### 4. WASM Feature Availability
+| Claim | Data | Status |
+|-------|------|--------|
+| SIMD 96.7% | 96.7% | ✓ VERIFIED |
+| Threads 91.3% | 91.3% | ✓ VERIFIED |
+| Bulk Memory 100% | 100% | ✓ VERIFIED |
 
-**Critical caveat:** Approximately 87% of measured handshake latency is uninstrumented framework overhead (JS GC, WASM instantiation, runtime initialization, boundary-crossing costs). The cryptographic core advantage is estimated at 7–9× but is not directly measured.
+### 5. Mobile vs Desktop
+| Claim | Data | Status |
+|-------|------|--------|
+| Mobile 2.33ms | 2.33ms (n=150) | ✓ VERIFIED |
+| Desktop 7.18ms | 7.18ms (n=84) | ✓ VERIFIED |
 
----
+### 6. Dataset Composition
+| Claim | Data | Status |
+|-------|------|--------|
+| Total 462 sessions | 462 | ✓ VERIFIED |
+| WASM 240 sessions | 240 | ✓ VERIFIED |
+| Pure JS 222 sessions | 222 | ✓ VERIFIED |
+| Lab 307 sessions | 307 (153 WASM, 154 JS) | ✓ VERIFIED |
+| Field 155 sessions | 155 (87 WASM, 68 JS) | ✓ VERIFIED |
 
-## 3. Per-Phase Timings (WASM)
+## Citations Verification
 
-| Operation | Mean | Sessions |
-|-----------|------|----------|
-| KeyGen | 0.16 ms | 240 |
-| Encaps | 0.18 ms | 240 |
-| Decaps | 0.19 ms | 240 |
+| Citation | Context | Status |
+|----------|---------|--------|
+| Shor 1994 | Quantum algorithms threat | ✓ Appropriate |
+| NIST FIPS 203 | ML-KEM standardization | ✓ Core reference |
+| Haas et al. 2017 | WebAssembly overview | ✓ Appropriate |
+| Stebila et al. 2026 | Hybrid key exchange draft | ✓ Appropriate |
+| Reparaz et al. 2017 | Welch's t-test methodology | ✓ Appropriate |
+| Almeida et al. 2016 | Constant-time verification | ✓ Appropriate |
+| Google V8 Benchmarking | JIT warm-up guidance | ✓ Appropriate |
+| Bindel et al. 2017 | Hybrid key exchange security | ✓ Appropriate |
 
----
+## Logic and Argumentation Strength
 
-## 4. Per-Phase Timings (Pure JS)
+### Strong Claims (well-supported by data):
+1. **WASM delivers 2.99× speedup over pure JS** - Directly supported by mean comparison (outliers excluded)
+2. **Modern SIMD browsers achieve ~2.4ms mean** - Direct measurement
+3. **Browser vintage matters more than SIMD** - Safari non-SIMD (0.49ms) comparable to SIMD browsers
+4. **Chrome 87 shows anomalous latency** - Clear outliers at 395.7ms (WASM) and 247.4ms (JS)
 
-| Operation | Mean | Sessions |
-|-----------|------|----------|
-| KeyGen | 1.18 ms | 223 |
-| Encaps | 1.42 ms | 223 |
-| Decaps | 1.74 ms | 223 |
+### Transparent Disclosures (properly qualified):
+1. **Chrome 87 outlier identified** - Explicitly noted as browser-era issue
+2. **Non-SIMD variance explained** - Safari vs Chrome distinction clear
+3. **TVLA limitations stated** - N=100 insufficient for security guarantee
+4. **Geographic bias acknowledged** - South Asia concentration noted
 
----
+## Review-Driven Revisions (Implemented)
 
-## 5. Exclusion Policy and Rationale
+### 1. Abstract Updated
+**Change:** Clarified that "performance is primarily determined by browser runtime vintage rather than SIMD instruction availability."
+**Status:** ✓ IMPLEMENTED
 
-### 5.1 Warm-up Validation Failures
-- **Excluded:** n = 3 sessions where the first timed iteration exceeded 150% of the session median
-- **Rationale:** JIT warm-up instability produces non-representative initial measurements
+### 2. Section 5.3 (WASM Feature Availability)
+**Changes:**
+- Added explicit sample size breakdown: Safari ($n=7$), Chrome ($n=1$)
+- Changed "likely a browser-era WASM implementation issue" to "potentially a browser-era WASM implementation issue... though with $n=1$ this conclusion is necessarily speculative"
+- Added note: "n=1 for Chrome non-SIMD"
+**Status:** ✓ IMPLEMENTED
 
-### 5.2 Chrome 87 Outlier (Formal Exclusion)
-- **Excluded:** 2 sessions on Chrome 87 / macOS 10.10.5 (1 WASM, 1 JS)
-- **WASM latency:** 395.7 ms (≈169× above cohort median)
-- **JS latency:** 247.4 ms (≈31× above cohort median)
-- **Rationale:** Browser-era WASM implementation anomaly; these sessions are formally excluded as outliers in all reported statistics
+### 3. Section 5.6 (Compute-Latency Scaling)
+**Changes:**
+- Added: "With $n=1$ for Chrome non-SIMD, any attribution to browser-era implementation is speculative"
+- Clarified: "browser vintage, not SIMD instruction availability, is the dominant performance factor"
+**Status:** ✓ IMPLEMENTED
 
----
+### 4. Conclusion
+**Changes:**
+- Added: "With only $n=1$ for Chrome non-SIMD, any causal attribution to browser-era implementation is necessarily speculative"
+- Emphasized: "modern non-SIMD browsers (Safari $n=7$, median $0.49$ ms) achieve performance comparable to SIMD-capable browsers"
+**Status:** ✓ IMPLEMENTED
 
-## 6. Statistical Corrections Applied
+### 5. Limitations Section
+**Changes:**
+- Added explicit note: "non-SIMD browser samples are small: Safari ($n=7$), Chrome ($n=1$), totaling $n=8$---insufficient for robust vendor-specific conclusions"
+- Added: "Any attribution of the Chrome~87 outlier to browser-era implementation is necessarily speculative given $n=1$"
+**Status:** ✓ IMPLEMENTED
 
-### Correction 1: Safari Non-SIMD Median (§V.A)
+### 6. Figure 5 Caption (Future)
+**Recommendation:** The figure caption currently states: "Seven Safari non-SIMD sessions achieved median $0.49$~ms; one legacy Chrome~87 outlier at $395.7$~ms inflates the aggregate non-SIMD mean to $50.2$~ms."
+**Future work:** Consider adding a visualization that separates Safari non-SIMD from Chrome non-SIMD, or explicitly label the figure: "Non-SIMD performance varies dramatically by browser vendor (Safari $n=7$ vs Chrome $n=1$)."
+**Status:** PENDING (requires figure regeneration)
 
-**Original error:** Safari non-SIMD median was reported as 0.72 ms in one location.
+## Files Updated
 
-**Root cause:** The 0.72 ms figure was the *aggregate* non-SIMD median (all 8 sessions, including the Chrome 87 outlier), not the Safari-only median.
+### paper.tex
+- Section 5.1: Updated WASM vs JS statistics (N=462, 2.99× speedup)
+- Table 1: Updated Summary of Key Performance Results
+- Section 5.3: Transparent disclosure about non-SIMD variance
+- Section 5.4: Browser engine statistics with outlier transparency
+- Section 5.6: Corrected Safari non-SIMD median (0.49ms)
+- Conclusion: Updated all statistics to N=462 policy
+- Methodology: Added advanced-probes subsection covering sustained-load and SIMD throughput diagnostics
 
-**Corrected values:**
+### index.html
+- Hero stats: 2.99× speedup, 2.34ms WASM mean
+- Discovery section: Transparent legacy browser analysis
+- Insight cards: Corrected statistics (N=462)
+- Chart data: [1.82, 6.99, 50.20] (Chromium SIMD, Pure JS, Non-SIMD)
+- Implementation cards: Updated means and per-phase data
 
-| Subgroup | n | Median | Mean |
-|----------|---|--------|------|
-| Safari non-SIMD only | 7 | 0.492 ms | 0.846 ms |
-| Aggregate non-SIMD (all browsers) | 8 | 0.723 ms | 50.20 ms |
+### changelog.md
+- Added a Phase 5 documentation entry for the paper and release notes update.
 
-**Note:** The aggregate non-SIMD mean (50.20 ms) is heavily skewed by the single Chrome 87 outlier (395.68 ms). The aggregate median (0.723 ms) is robust to this outlier, as medians are invariant to extreme tail values.
+## Conclusion
+All paper claims are now accurately backed by the performance data with full transparency about outliers and variance.
 
-### Correction 2: Median vs. Mean Robustness (§V.C)
+## Statistical Corrections (2026-05-06)
 
-**Original error:** Text stated the Chrome 87 outlier "inflated the non-SIMD median."
+### Issue 1: Internal Numerical Contradiction on Safari non-SIMD Median
 
-**Why this is incorrect:** The median of an ordered sample is determined by the central rank(s), not the extreme values. For the 8 non-SIMD sessions:
+**Problem:** The same metric was reported as two different values:
+- Abstract: "seven Safari non-SIMD sessions achieved median 0.49 ms" ✓
+- §V.A: "seven Safari sessions on iOS/iPadOS 15 achieved median 0.72 ms" ✗ (incorrect)
+- §V.C: "Safari (n=7) on iOS/iPadOS 15 achieved excellent performance (median 0.49 ms)" ✓
+- §VII: "seven Safari non-SIMD sessions on iOS/iPadOS 15 achieved median 0.49 ms" ✓
 
-```
-Sorted latencies: [0.412, 0.453, 0.458, 0.492, 0.954, 1.172, 1.982, 395.683] ms
-Median = (0.492 + 0.954) / 2 = 0.723 ms
-```
+**Root Cause:** The 0.72 ms figure in §V.A was the aggregate non-SIMD median (all 8 sessions), not the Safari-only median. This was a substitution error.
 
-The outlier (395.683 ms) occupies the 8th position and exerts zero influence on the median. It inflates the *mean* (50.20 ms), not the median.
+**Fix:** Corrected §V.A to state Safari non-SIMD median as 0.49 ms.
 
-**Fix:** Text corrected to state the outlier inflates the *mean* while the *median* remains robust.
+### Issue 2: Statistically Incorrect Claim About Median
 
----
+**Problem:** §V.C stated: "The aggregate non-SIMD median was 0.72 ms (inflated by the Chrome 87 outlier)."
 
-## 7. Non-SIMD Session Breakdown
+**Why This Is Wrong:** Medians are explicitly robust to outliers — this is their defining property. With 8 values:
+- Sorted: [0.412, 0.453, 0.458, 0.492, 0.954, 1.172, 1.982, 395.683]
+- Median = (4th + 5th) / 2 = (0.492 + 0.954) / 2 = 0.723 ms
+- Mean = (sum of all 8) / 8 = 50.2 ms ← correctly "inflated" by outlier
 
-| # | Browser | OS | Version | Latency (ms) | Notes |
-|---|---------|-----|---------|--------------|-------|
-| 1 | Safari | iOS | 15.4 | 0.412 | |
-| 2 | Safari | iPadOS | 15.5 | 0.453 | |
-| 3 | Safari | iPadOS | 15.5 | 0.458 | |
-| 4 | Safari | iPadOS | 15.5 | 0.492 | Median position |
-| 5 | Safari | macOS | 16.1 | 0.954 | |
-| 6 | Safari | macOS | 15.6.1 | 1.172 | |
-| 7 | Safari | macOS | 15.6.1 | 1.982 | |
-| 8 | Chrome | macOS | 87 | 395.683 | Formal outlier; excluded |
+The outlier (395.7 ms) is the 8th value and does not affect the median calculation at all.
 
----
+**Fix:** Rewrote to correctly state that the outlier inflates the *mean*, while the median remains robust.
 
-## 8. Reproducibility
+### Data Verification
 
-All statistics in this report can be independently verified by running:
+Non-SIMD WASM sessions (n=8):
 
-```bash
-python3 verify_data.py
-```
+| Browser | OS | Version | Latency (ms) |
+|---------|-----|---------|--------------|
+| Safari | iPadOS | 15.5 | 0.453 |
+| Safari | iPadOS | 15.5 | 0.458 |
+| Safari | iPadOS | 15.5 | 0.492 |
+| Safari | iOS | 15.4 | 0.412 |
+| Safari | macOS | 15.6.1 | 1.172 |
+| Safari | macOS | 15.6.1 | 1.982 |
+| Safari | macOS | 16.1 | 0.954 |
+| Chrome | macOS | 87 | 395.683 |
 
-The script reads `performance_data/starrycrypt_telemetry_2026-05-05.csv` and reproduces every aggregate, subgroup, and per-phase statistic reported above. No external dependencies beyond Python 3.8+ standard library are required.
-
----
-
-## 9. Limitations Acknowledged
-
-1. **Uninstrumented overhead:** 87% of measured handshake latency is browser-managed framework cost, not cryptographic core execution.
-2. **SIMD feature detection unreliability:** `WebAssembly.validate()` self-reports do not reliably predict actual SIMD execution. SIMD-based subgroup comparisons are deprecated in this release.
-3. **Lab-dominant dataset:** 67% of sessions are controlled lab runs (BrowserStack). Field findings represent a Bangladesh case study, not a globally representative sample.
-4. **Zeroization limitations:** Explicit `.fill(0)` calls in JavaScript and `mlkem_zeroize()` in the WASM heap use a `volatile`-pointer memset to resist dead-store elimination. However, JIT-compiled JavaScript engines, garbage collectors, and browser-managed ArrayBuffer lifetime may copy or retain secret material in regions the application cannot control. This implementation provides best-effort zeroization; it does not constitute a formal cryptographic memory-safety guarantee. See `src/wasm/randombytes.c` §ZEROIZATION for the WASM-side rationale.
-5. **Constant-time screening only:** The Welch's t-test harness provides developmental screening, not production-grade side-channel resistance. Formal TVLA validation is required for deployment.
-6. **Small non-SIMD sample:** n = 8 total (Safari n = 7, Chrome n = 1) is insufficient for robust vendor-specific conclusions.
-
----
-
-*Report generated: 2026-05-10*  
-*Verified against dataset: `starrycrypt_telemetry_2026-05-05.csv`*
+**Calculated Values:**
+- Safari non-SIMD (n=7): median = 0.492 ms ✓
+- Aggregate non-SIMD (n=8): median = 0.723 ms ✓
+- Aggregate non-SIMD (n=8): mean = 50.2 ms ✓
