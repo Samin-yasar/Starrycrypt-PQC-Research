@@ -45,7 +45,7 @@
 - [x] **API_REFERENCE** — Function signatures, parameters, returns, examples
 - [x] **CONTRIBUTING** — Code of conduct, submission process, standards
 - [x] **RESEARCH_STANDARDS** — This document (compliance checklist)
-- [x] **Paper sources** — LaTeX in submission/arxiv/ and submission/iacr/
+- [x] **Paper source** — canonical LaTeX and bibliography in `paper/`
 - [x] **CHANGELOG** — Detailed change history per version
 - [x] **Verification report** — Statistical validation of v3 implementation
 

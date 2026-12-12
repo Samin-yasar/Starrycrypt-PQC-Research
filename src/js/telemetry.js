@@ -1,4 +1,4 @@
-// Domain-restricted benchmark submission via Supabase Edge Function
+// Origin-restricted browser submission; the allowlist is not submitter authentication.
 const EDGE_FUNCTION_URL = 'https://YOUR_PROJECT_REF.supabase.co/functions/v1/benchmark-submit';
 const EDGE_FUNCTION_V3_URL = 'https://YOUR_PROJECT_REF.supabase.co/functions/v1/benchmark-submit-v3';
 const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';

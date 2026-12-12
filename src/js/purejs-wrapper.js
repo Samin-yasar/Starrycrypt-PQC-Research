@@ -303,6 +303,9 @@ export async function runColdBenchmark() {
 
 export async function runHandshake() {
     const hasX25519 = await checkX25519Support();
+    if (!hasX25519) {
+        throw new Error('X25519 is not supported; hybrid benchmark cannot run');
+    }
 
     let wasmInstantiationMs = 0;
     let mallocMs = 0;
@@ -324,12 +327,15 @@ export async function runHandshake() {
     mlkemKeyGenMs += (performance.now() - tKeyGen0);
 
     /* --- X25519 Key Generation --- */
-    let aliceX25519 = null;
-    let bobX25519 = null;
+    let aliceX25519;
+    let bobX25519;
     const tXKeyGen0 = performance.now();
-    if (hasX25519) {
+    try {
         aliceX25519 = await x25519KeyGen();
         bobX25519 = await x25519KeyGen();
+    } catch (error) {
+        aliceMlkem.sk.fill(0);
+        throw error;
     }
     x25519KeyGenMs += (performance.now() - tXKeyGen0);
 
@@ -347,19 +353,16 @@ export async function runHandshake() {
     let aliceXSS = new Uint8Array(32);
     let bobXSS = new Uint8Array(32);
     const tXDerive0 = performance.now();
-    if (hasX25519) {
-        try {
-            aliceXSS = await x25519Derive(aliceX25519.privateKey, bobX25519.publicKey);
-            bobXSS = await x25519Derive(bobX25519.privateKey, aliceX25519.publicKey);
-        } catch (e) {
-            /* Re-throw security-critical errors (e.g., all-zero shared secret).
-             * Only swallow benign operational failures from keygen quirks. */
-            if (e.message && e.message.includes('all-zero')) {
-                throw e;
-            }
-            /* If derivation fails despite keygen working (rare Safari quirk),
-             * continue with zeroed arrays for benchmark completeness only. */
-        }
+    try {
+        aliceXSS = await x25519Derive(aliceX25519.privateKey, bobX25519.publicKey);
+        bobXSS = await x25519Derive(bobX25519.privateKey, aliceX25519.publicKey);
+    } catch (error) {
+        aliceMlkem.sk.fill(0);
+        aliceEnc.ss.fill(0);
+        bobDec.ss.fill(0);
+        aliceXSS.fill(0);
+        bobXSS.fill(0);
+        throw error;
     }
     x25519DeriveMs += (performance.now() - tXDerive0);
     const x25519ExchangeMs = x25519DeriveMs; // For backward compatibility

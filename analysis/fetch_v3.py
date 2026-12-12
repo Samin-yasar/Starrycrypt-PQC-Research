@@ -16,8 +16,8 @@ ANON_KEY = "YOUR_SUPABASE_ANON_KEY"
 
 def fetch_all_records():
     headers = {
-        "apikey": REDACTED,
-        "Authorization": REDACTED"Bearer {ANON_KEY}",
+        "apikey": ANON_KEY,
+        "Authorization": f"Bearer {ANON_KEY}",
         "Content-Type": "application/json"
     }
     

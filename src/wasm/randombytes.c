@@ -307,9 +307,9 @@ static int randombytes_js_randombytes(void *buf, size_t n) {
            * Workers. Falls back to window.crypto for pre-globalThis browsers.
            */
           var crypto =
-              (typeof globalThis != = 'undefined' && globalThis.crypto) ||
-              (typeof self != = 'undefined' && self.crypto) ||
-              (typeof window != = 'undefined' && window.crypto);
+              (typeof globalThis !== 'undefined' && globalThis.crypto) ||
+              (typeof self !== 'undefined' && self.crypto) ||
+              (typeof window !== 'undefined' && window.crypto);
           var ua = new Uint8Array($1);
           crypto.getRandomValues(ua);
           writeArrayToMemory(ua, $0);

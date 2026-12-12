@@ -34,7 +34,7 @@ export async function loadModule(wasmUrl = './dist/mlkem768.js')
 
 **Example:**
 ```javascript
-import { loadModule, runBenchmarkN } from './src/js/mlkem768-wrapper.js';
+import { loadModule, runBenchmarkN, runColdBenchmark } from './src/js/mlkem768-wrapper.js';
 
 // Initialize WASM
 const module = await loadModule();
@@ -61,19 +61,18 @@ export async function resetModule()
 
 **Side effects:**
 - Sets internal `Module = null` and `moduleLoadPromise = null`
-- Next call to `runBenchmarkN(..., 'cold')` will trigger fresh instantiation
+- Use `runColdBenchmark()` to reset and measure a fresh WASM instantiation
 - Calling any crypto function after `resetModule()` will call `loadModule()` automatically
 
 **Example:**
 ```javascript
 // Benchmark 1: Warm start
-const warmResult = await runBenchmarkN(50, 'warm');
-console.log(`Warm start total: ${warmResult.totalHandshakeMs.toFixed(2)} ms`);
+const warmResult = await runBenchmarkN(50);
+console.log(`Warm start mean: ${warmResult.timing.totalHandshakeMs.mean.toFixed(2)} ms`);
 
 // Benchmark 2: Cold start
-await resetModule();
-const coldResult = await runBenchmarkN(50, 'cold');
-console.log(`Cold start total: ${coldResult.totalHandshakeMs.toFixed(2)} ms`);
+const coldResult = await runColdBenchmark();
+console.log(`Cold start total: ${coldResult.coldLatencyMs.toFixed(2)} ms`);
 ```
 
 ---
@@ -236,7 +235,8 @@ Typically: inter-phase residual < 20% of total in well-warmed runs
 
 **Example:**
 ```javascript
-const timing = await runHandshake();
+const result = await runHandshake();
+const timing = result.timing;
 console.log(`Total handshake: ${timing.totalHandshakeMs.toFixed(2)} ms`);
 console.log(`Phase breakdown:`);
 console.log(`  Lattice:  ${(timing.mlkemKeyGenMs + timing.mlkemEncapsMs + timing.mlkemDecapsMs).toFixed(2)} ms`);
@@ -249,13 +249,13 @@ console.log(`  KDF/AEAD: ${(timing.hkdfMs + timing.aesGcmEncryptMs + timing.aesG
 
 ### 1.4 Benchmarking
 
-#### `runBenchmarkN(n, benchmarkMode)`
+#### `runBenchmarkN(n)`
 
-Run N-iteration benchmark with statistical aggregation, confidence intervals, and SIMD verification.
+Run an N-iteration warm benchmark with statistical aggregation and confidence intervals.
 
 **Signature:**
 ```javascript
-export async function runBenchmarkN(n = 50, benchmarkMode = 'warm')
+export async function runBenchmarkN(n = 50)
 ```
 
 **Parameters:**
@@ -264,104 +264,70 @@ export async function runBenchmarkN(n = 50, benchmarkMode = 'warm')
   - Recommended: `30` (minimum for t-interval CI) or `50` (standard)
   - Minimum: `1`
 
-- `benchmarkMode` (string, optional) — Benchmark mode
-  - `'warm'` (default) — Measure after WASM is loaded and JIT-compiled
-  - `'cold'` — Force WASM reload, measure instantiation + first handshake
-  - `'sustained'` — Continuous runs to detect thermal throttling (experimental)
-
-**Returns:** Comprehensive benchmark result object
+**Returns:** Warm benchmark result. Phase timing statistics are nested under `timing`.
 ```javascript
 {
-  // Metadata
-  implementation:        'wasm',                    // Implementation type
-  benchmarkMode:         'warm' | 'cold' | 'sustained',
-  
-  // 12-phase means (milliseconds)
-  wasmInstantiationMs:   number,
-  mallocMs:              number,
-  mlkemKeyGenMs:         number,
-  mlkemEncapsMs:         number,
-  mlkemDecapsMs:         number,
-  boundaryMs:            number,
-  x25519KeyGenMs:        number,
-  x25519DeriveMs:        number,
-  hkdfMs:                number,
-  aesGcmEncryptMs:       number,
-  aesGcmDecryptMs:       number,
-  totalHandshakeMs:      number,    // Primary metric
-  
-  // Distributional statistics
-  totalHandshakeStddev:  number,    // Standard deviation
-  totalHandshakeMedian:  number,    // Median (50th percentile)
-  totalHandshakeCiLo:    number,    // 95% CI lower bound
-  totalHandshakeCiHi:    number,    // 95% CI upper bound
-  
-  // Warm-up details
-  warmupMode:            'time-based',
-  warmupIterations:      number,    // Actual iterations run during warm-up
-  warmupDurationMs:      number,    // Actual time spent warming up
-  
-  // SIMD verification
-  simdVerified:          'confirmed' | 'false_positive' | 'inconclusive',
-  simdSpeedupRatio:      number,    // scalar_time / simd_time
-  
-  // Raw data for post-hoc analysis
-  iterations:            [           // Array of N timing objects
-    { mlkemKeyGenMs, mlkemEncapsMs, ..., totalHandshakeMs },
-    { mlkemKeyGenMs, mlkemEncapsMs, ..., totalHandshakeMs },
-    // ... N times
-  ],
-  
-  // Hardware metadata (collected automatically)
-  browserName:           string,    // 'Chrome', 'Firefox', 'Safari', etc.
-  browserVersion:        string,
-  osName:                string,
-  platform:              string,
-  logicalCores:          number,
-  ramGib:                number,
-  wasmSimd:              boolean,   // WebAssembly.validate() check
-  wasmThreads:           boolean,
-  timerPrecisionMs:      number,    // performance.now() precision
-  
-  // Derived statistics
-  runs:                  number,    // n (input parameter)
+  benchmarkMode: 'warm',
+  hardware: { /* browser, platform, and capability metadata */ },
+  runs: number,
+  warmupMode: 'time-based',
+  warmupIterations: number,
+  warmupDurationMs: number,
+  keysMatch: boolean,
+  timing: {
+    totalHandshakeMs: {
+      mean: number,
+      stdDev: number,
+      median: number,
+      p5: number,
+      p95: number,
+      p99: number,
+      min: number,
+      max: number,
+      ciLo: number,
+      ciHi: number,
+      ciMethod: string
+    }
+    // Same statistics are returned for each measured phase.
+  },
+  iterations: [ /* raw per-iteration phase timing objects */ ],
+  sizes: { /* key, ciphertext, and shared-secret sizes */ }
 }
 ```
 
 **Warm-Up Algorithm:**
-- Runs iterations until: **min(200ms, CV < 5% convergence) or max(500ms)**
-- Minimum: 10 iterations (ensures JIT tier-up)
-- Maximum: 500ms (prevents infinite warm-up)
+- Runs for at least 200ms and 10 iterations, then stops when the coefficient of variation is below 5%.
+- Stops after 500ms even if the convergence threshold is not reached.
 
 **Throws:**
 - Error if `n < 1`
-- Error if WASM module not initialized
-- Error if invalid `benchmarkMode`
 
 **Example — Warm Start:**
 ```javascript
-const result = await runBenchmarkN(50, 'warm');
+const result = await runBenchmarkN(50);
 console.log(`Warm-start results (${result.runs} iterations):`);
-console.log(`  Mean:    ${result.totalHandshakeMs.toFixed(3)} ms`);
-console.log(`  Std dev: ${result.totalHandshakeStddev.toFixed(3)} ms`);
-console.log(`  95% CI:  [${result.totalHandshakeCiLo.toFixed(3)}, ${result.totalHandshakeCiHi.toFixed(3)}] ms`);
-console.log(`  Median:  ${result.totalHandshakeMedian.toFixed(3)} ms`);
+const total = result.timing.totalHandshakeMs;
+console.log(`  Mean:    ${total.mean.toFixed(3)} ms`);
+console.log(`  Std dev: ${total.stdDev.toFixed(3)} ms`);
+console.log(`  95% CI:  [${total.ciLo.toFixed(3)}, ${total.ciHi.toFixed(3)}] ms`);
+console.log(`  Median:  ${total.median.toFixed(3)} ms`);
 ```
 
 **Example — Cold Start:**
 ```javascript
-const result = await runBenchmarkN(1, 'cold');
-console.log(`Cold-start latency: ${result.totalHandshakeMs.toFixed(3)} ms`);
-console.log(`  (includes WASM instantiation: ${result.wasmInstantiationMs.toFixed(3)} ms)`);
+const result = await runColdBenchmark();
+console.log(`Cold-start latency: ${result.coldLatencyMs.toFixed(3)} ms`);
+console.log(`  (includes WASM instantiation: ${result.timing.wasmInstantiationMs.toFixed(3)} ms)`);
 ```
 
-**Example — Compare Warm vs. Cold:**
+Use `runSustainedBenchmark(durationMs)` for sustained-load measurements. Load the WASM module first; the function returns iteration and latency statistics for the requested duration.
+
+**Example — Compare Warm and Cold Results:**
 ```javascript
-const warm = await runBenchmarkN(50, 'warm');
-const speedup = warm.totalHandshakeMs > 0 
-  ? warm.totalHandshakeMs / (warm.totalHandshakeMs - warm.wasmInstantiationMs)
-  : 1;
-console.log(`Speedup from warm-up: ${speedup.toFixed(2)}x`);
+const warm = await runBenchmarkN(50);
+const cold = await runColdBenchmark();
+console.log(`Warm mean: ${warm.timing.totalHandshakeMs.mean.toFixed(2)} ms`);
+console.log(`Cold start: ${cold.coldLatencyMs.toFixed(2)} ms`);
 ```
 
 ---
@@ -386,7 +352,7 @@ All functions have identical signatures to WASM wrapper:
 
 ```javascript
 export async function loadModule() { ... }
-export async function runBenchmarkN(n = 50, benchmarkMode = 'warm') { ... }
+export async function runBenchmarkN(n = 50) { ... }
 export async function mlkemKeyGen() { ... }
 export async function mlkemEncaps(pk) { ... }
 export async function mlkemDecaps(ct, sk) { ... }
@@ -402,7 +368,7 @@ await wasm.loadModule();
 const wasmResult = await wasm.runBenchmarkN(30);
 const pureJsResult = await purejs.runBenchmarkN(30);
 
-const speedup = pureJsResult.totalHandshakeMs / wasmResult.totalHandshakeMs;
+const speedup = pureJsResult.timing.totalHandshakeMs.mean / wasmResult.timing.totalHandshakeMs.mean;
 console.log(`WASM is ${speedup.toFixed(1)}x faster than pure JS`);
 ```
 
@@ -496,39 +462,29 @@ if (simd.verified === 'confirmed') {
 
 ### 3.3 Cloud Upload
 
-#### `uploadBenchmarkV3(benchmarkResult)`
+#### `uploadBenchmarkV3(implementation, result)`
 
 Submit benchmark results to Supabase (if configured).
 
 **Signature:**
 ```javascript
-export async function uploadBenchmarkV3(benchmarkResult)
+export async function uploadBenchmarkV3(implementation, result)
 ```
 
 **Parameters:**
-- `benchmarkResult` — Output from `runBenchmarkN()` (see Section 1.4)
+- `implementation` — `'wasm'` or `'pure-js'`
+- `result` — Output from `runBenchmarkN()` or `runColdBenchmark()`
 
-**Returns:** Object
-```javascript
-{
-  success:    boolean,
-  sessionId:  string,            // UUID if uploaded successfully
-  error:      string | null,     // Error message if failed
-}
-```
-
-**Requires environment variables:**
-- `SUPABASE_URL` — Supabase project URL
-- `SUPABASE_ANON_KEY` — Supabase anonymous key
+**Returns:** `true` if the edge function accepts the upload; otherwise `false`.
 
 **Example:**
 ```javascript
-const result = await runBenchmarkN(50, 'warm');
-const upload = await uploadBenchmarkV3(result);
-if (upload.success) {
-  console.log(`Uploaded session: ${upload.sessionId}`);
+const result = await runBenchmarkN(50);
+const uploaded = await uploadBenchmarkV3('wasm', result);
+if (uploaded) {
+  console.log('Benchmark uploaded');
 } else {
-  console.error(`Upload failed: ${upload.error}`);
+  console.error('Upload failed');
 }
 ```
 
@@ -536,48 +492,18 @@ if (upload.success) {
 
 ### 3.4 Statistics
 
-#### `computeStats(iterations)`
-
-Compute mean, stddev, percentiles, and 95% confidence interval.
-
-**Signature:**
-```javascript
-export function computeStats(iterations)
-```
-
-**Parameters:**
-- `iterations` (Array) — Array of timing objects (each with 12 phases)
-
-**Returns:** Object
-```javascript
-{
-  [phaseName]: {
-    mean:     number,
-    stddev:   number,
-    median:   number,
-    p5:       number,      // 5th percentile
-    p95:      number,      // 95th percentile
-    ciLo:     number,      // 95% CI lower bound
-    ciHi:     number,      // 95% CI upper bound
-  },
-  // ... for each of 12 phases
-}
-```
-
-**CI Computation:**
-- If N ≥ 30: t-interval with N-1 degrees of freedom
-- If N < 30: Bootstrap percentile method (1,000 resamples)
+`runBenchmarkN()` returns per-phase summaries in `result.timing`. Each phase includes mean, standard deviation, median, percentiles, min/max, confidence-interval bounds, and the CI method.
 
 **Example:**
 ```javascript
-const benchmark = await runBenchmarkN(50, 'warm');
-const stats = computeStats(benchmark.iterations);
+const benchmark = await runBenchmarkN(50);
+const stats = benchmark.timing.totalHandshakeMs;
 
 console.log(`Total Handshake Statistics:`);
-console.log(`  Mean:    ${stats.totalHandshakeMs.mean.toFixed(3)} ms`);
-console.log(`  Std dev: ${stats.totalHandshakeMs.stddev.toFixed(3)} ms`);
-console.log(`  Median:  ${stats.totalHandshakeMs.median.toFixed(3)} ms`);
-console.log(`  95% CI:  [${stats.totalHandshakeMs.ciLo.toFixed(3)}, ${stats.totalHandshakeMs.ciHi.toFixed(3)}]`);
+console.log(`  Mean:    ${stats.mean.toFixed(3)} ms`);
+console.log(`  Std dev: ${stats.stdDev.toFixed(3)} ms`);
+console.log(`  Median:  ${stats.median.toFixed(3)} ms`);
+console.log(`  95% CI:  [${stats.ciLo.toFixed(3)}, ${stats.ciHi.toFixed(3)}]`);
 ```
 
 ---
@@ -616,16 +542,15 @@ async function runFullBenchmark() {
   await wrapper.loadModule();
   
   // 2. Warm-up run
-  const warmResult = await wrapper.runBenchmarkN(50, 'warm');
-  console.log(`Warm-start mean: ${warmResult.totalHandshakeMs.toFixed(2)} ms`);
+  const warmResult = await wrapper.runBenchmarkN(50);
+  console.log(`Warm-start mean: ${warmResult.timing.totalHandshakeMs.mean.toFixed(2)} ms`);
   
   // 3. Cold-start run
-  await wrapper.resetModule();
-  const coldResult = await wrapper.runBenchmarkN(1, 'cold');
-  console.log(`Cold-start latency: ${coldResult.totalHandshakeMs.toFixed(2)} ms`);
+  const coldResult = await wrapper.runColdBenchmark();
+  console.log(`Cold-start latency: ${coldResult.coldLatencyMs.toFixed(2)} ms`);
   
   // 4. Compare
-  const overhead = coldResult.wasmInstantiationMs;
+  const overhead = coldResult.timing.wasmInstantiationMs;
   console.log(`WASM instantiation overhead: ${overhead.toFixed(2)} ms`);
   
   return { warmResult, coldResult };
@@ -644,7 +569,7 @@ import * as telemetry from './src/js/telemetry.js';
 
 async function analyzePhases() {
   await wrapper.loadModule();
-  const result = await wrapper.runBenchmarkN(50, 'warm');
+  const result = await wrapper.runBenchmarkN(50);
   
   // Group phases by category
   const phases = {
@@ -657,8 +582,8 @@ async function analyzePhases() {
   
   console.log('Phase Breakdown:');
   for (const [category, phaseNames] of Object.entries(phases)) {
-    const total = phaseNames.reduce((sum, phase) => sum + (result[phase] || 0), 0);
-    const pct = (total / result.totalHandshakeMs * 100).toFixed(1);
+    const total = phaseNames.reduce((sum, phase) => sum + (result.timing[phase]?.mean || 0), 0);
+    const pct = (total / result.timing.totalHandshakeMs.mean * 100).toFixed(1);
     console.log(`  ${category}: ${total.toFixed(2)} ms (${pct}%)`);
   }
 }
@@ -679,15 +604,15 @@ async function compareImplementations() {
   
   // Benchmark both
   const [wasmResult, pureResult] = await Promise.all([
-    wasm.runBenchmarkN(50, 'warm'),
-    purejs.runBenchmarkN(50, 'warm'),
+    wasm.runBenchmarkN(50),
+    purejs.runBenchmarkN(50),
   ]);
   
   // Compare
-  const speedup = pureResult.totalHandshakeMs / wasmResult.totalHandshakeMs;
+  const speedup = pureResult.timing.totalHandshakeMs.mean / wasmResult.timing.totalHandshakeMs.mean;
   console.log(`Performance Comparison:`);
-  console.log(`  WASM:    ${wasmResult.totalHandshakeMs.toFixed(2)} ms`);
-  console.log(`  Pure JS: ${pureResult.totalHandshakeMs.toFixed(2)} ms`);
+  console.log(`  WASM:    ${wasmResult.timing.totalHandshakeMs.mean.toFixed(2)} ms`);
+  console.log(`  Pure JS: ${pureResult.timing.totalHandshakeMs.mean.toFixed(2)} ms`);
   console.log(`  Speedup: ${speedup.toFixed(1)}x`);
 }
 
@@ -715,7 +640,7 @@ compareImplementations().catch(console.error);
 1. **Batch iterations** — Don't update UI every iteration; batch updates every 5–10 iterations
 2. **Use workers** — Offload benchmarking to Web Workers to keep main thread responsive
 3. **Minimize allocation** — Reuse typed arrays across iterations (advanced optimization)
-4. **Check timer precision** — Access `result.timerPrecisionMs` to assess measurement noise
+4. **Check timer precision** — Access `result.hardware.timerPrecisionMs` to assess measurement noise
 
 ---
 
@@ -723,23 +648,22 @@ compareImplementations().catch(console.error);
 
 ### v2 → v3 Migration
 
-v3 results include all v2 fields for backward compatibility:
+The warm benchmark result keeps the timing statistics and hardware metadata nested:
 
 ```javascript
-// v2 fields (still present in v3)
-result.totalHandshakeMs           // Primary result
-result.wasmSimd                   // SIMD support
-result.browserName, .browserVersion
-
-// NEW v3 fields
-result.iterations                 // Per-iteration raw data (array)
-result.totalHandshakeCiLo         // 95% CI
-result.totalHandshakeCiHi
-result.simdVerified               // Verified via throughput probe
-result.warmupMode, .warmupIterations, .warmupDurationMs
+result.timing.totalHandshakeMs.mean
+result.timing.totalHandshakeMs.ciLo
+result.timing.totalHandshakeMs.ciHi
+result.hardware.wasmFeatures
+result.hardware.browserName
+result.hardware.browserVersion
+result.iterations                 // Per-iteration raw phase timing objects
+result.warmupMode
+result.warmupIterations
+result.warmupDurationMs
 ```
 
-Existing v2 analysis scripts continue to work unchanged.
+Consumers migrating from older flat result objects should update their field paths.
 
 ---
 

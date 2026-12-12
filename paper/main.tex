@@ -648,14 +648,14 @@ During development, we implemented a simple harness to check for gross timing di
     \item Computes the Welch's t-statistic comparing the two latency distributions.
 \end{enumerate}
 
-Across $K=10$ independent full runs per engine we consistently observed $|t| < 4.5$ (see Fig.~\ref{fig:ct-ttest}). \textbf{This result is meaningless for security purposes.} The $|t| = 4.5$ threshold was derived by Goodwill et al.~\cite{GJJR11} for AES hardware side-channel evaluation---a completely different noise floor, timer precision, and threat model. Applying this threshold to browser environments, where timer resolution is degraded to $100$~\textmu{}s or $1$~ms for anti-fingerprinting and GC pauses inject variance, is not formally justified. At $N=100$ per run, the test has insufficient statistical power to separate a genuine timing signal from the noise floor. The absence of gross timing divergence means only that the noise exceeds any potential leakage signal; it does not constitute evidence of constant-time execution.
+The repository does not retain the trial-level samples or observed t-statistics from this development-stage check. Figure~\ref{fig:ct-ttest} is a seeded synthetic illustration only; it is not measured data and makes no claim about browser engines or decapsulation timing. Accordingly, this paper reports no empirical outcome from the harness. The $|t| = 4.5$ threshold was derived by Goodwill et al.~\cite{GJJR11} for AES hardware side-channel evaluation---a completely different noise floor, timer precision, and threat model. Applying this threshold to browser environments, where timer resolution is degraded to $100$~\textmu{}s or $1$~ms for anti-fingerprinting and GC pauses inject variance, is not formally justified. A $N=100$ test would also have insufficient statistical power to separate a genuine timing signal from the noise floor.
 
-High-confidence leakage detection requires $N \geq 10{,}000$ measurements~\cite{schneider2015leakage}. We include this appendix solely as a transparency measure documenting a development-stage check. \textbf{This is not a contribution of this paper, and no security conclusion---positive or negative---can be drawn from it.}
+High-confidence leakage detection requires $N \geq 10{,}000$ measurements~\cite{schneider2015leakage}. We include this appendix solely to describe the limitations of the development-stage check. \textbf{The synthetic figure is not evidence, this is not a contribution of this paper, and no security conclusion---positive or negative---can be drawn from it.}
 
 \begin{figure}[htbp]
     \centering
     \includegraphics[width=0.9\textwidth]{fig1_ct_ttest.pdf}
-    \caption{Development-stage Welch's t-test variance check ($N=100$ interleaved trials). \textbf{No security conclusion can be drawn from this figure.} The sample size is two orders of magnitude below TVLA requirements; a negative result provides zero constant-time assurance. Diamond markers represent median t-statistic per engine.}
+    \caption{Seeded synthetic Welch's t-statistic illustration (10 draws per group), not measurements from browser engines or the described harness. The diamond markers are group means. \textbf{No security conclusion can be drawn from this figure.}}
     \label{fig:ct-ttest}
 \end{figure}
 

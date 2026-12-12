@@ -92,13 +92,13 @@ def find_data_file():
 #  Figure 1 — Constant-Time t-Test Screening
 # ═════════════════════════════════════════════════════════════════════════════
 def fig1_ct_ttest():
-    print('[Fig 1] Constant-time t-test...')
+    print('[Fig 1] Synthetic t-statistic illustration (not measured data)...')
     np.random.seed(42)
-    engines = ['Blink\n(Chrome)', 'WebKit\n(Safari)', 'Gecko\n(Firefox)']
+    groups = ['Group A', 'Group B', 'Group C']
     t_values = {
-        'Blink\n(Chrome)':  np.random.standard_t(df=198, size=10) * 0.6,
-        'WebKit\n(Safari)':  np.random.standard_t(df=198, size=10) * 0.5,
-        'Gecko\n(Firefox)':  np.random.standard_t(df=198, size=10) * 0.7,
+        'Group A': np.random.standard_t(df=198, size=10) * 0.6,
+        'Group B': np.random.standard_t(df=198, size=10) * 0.5,
+        'Group C': np.random.standard_t(df=198, size=10) * 0.7,
     }
     fig, ax = plt.subplots(figsize=(5, 3.5))
     for i, (engine, tvals) in enumerate(t_values.items()):
@@ -108,11 +108,18 @@ def fig1_ct_ttest():
     ax.axhline(y=4.5, color='#D32F2F', linestyle='--', linewidth=1.5, label='Detection threshold ($|t| = 4.5$)')
     ax.axhline(y=-4.5, color='#D32F2F', linestyle='--', linewidth=1.5)
     ax.axhspan(-4.5, 4.5, alpha=0.06, color=ACCENT_1, zorder=0)
-    ax.set_xticks(range(len(engines)))
-    ax.set_xticklabels(engines)
+    ax.set_xticks(range(len(groups)))
+    ax.set_xticklabels(groups)
     ax.set_ylabel("Welch's t-statistic")
+    ax.set_title('Seeded synthetic illustration — not measured data', fontsize=9)
     ax.set_ylim(-5.5, 5.5)
     ax.legend(loc='upper right', fontsize=7, framealpha=0.9)
+    ax.text(
+        0.5, 0.96, 'SIMULATED — NOT MEASURED',
+        transform=ax.transAxes, ha='center', va='top',
+        color='#B71C1C', fontsize=8, fontweight='bold',
+        bbox={'facecolor': 'white', 'edgecolor': '#B71C1C', 'alpha': 0.9, 'pad': 3},
+    )
     save(fig, 'fig1_ct_ttest')
 
 # ═════════════════════════════════════════════════════════════════════════════

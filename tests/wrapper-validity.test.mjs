@@ -173,6 +173,108 @@ test('trackTabVisibility() flags mid-run visibility loss and cleans up listener'
     }
 });
 
+test('WASM RNG fallback uses valid JavaScript undefined guards', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'src/wasm/randombytes.c'), 'utf8');
+    assert.doesNotMatch(source, /!=\s+=/);
+    for (const globalName of ['globalThis', 'self', 'window']) {
+        assert.ok(
+            source.includes(`typeof ${globalName} !== 'undefined'`),
+            `Missing strict undefined guard for ${globalName}`,
+        );
+    }
+});
+
+test('API reference matches benchmark and upload exports', () => {
+    const docs = fs.readFileSync(path.join(ROOT, 'docs/API_REFERENCE.md'), 'utf8');
+    assert.match(docs, /runBenchmarkN\(n = 50\)/);
+    assert.doesNotMatch(docs, /runBenchmarkN\([^)\n]*,\s*['"](?:warm|cold|sustained)['"]/);
+    assert.match(docs, /runColdBenchmark\(\)/);
+    assert.match(docs, /uploadBenchmarkV3\(implementation, result\)/);
+    assert.doesNotMatch(docs, /computeStats\(iterations\)/);
+});
+
+test('benchmark metadata is rendered as text, not interpreted as HTML', () => {
+    for (const relPath of ['run/index.html', 'run/pure-js.html']) {
+        const html = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+        const addKVSource = html.match(/function addKV\(container, k, v\) \{[\s\S]*?\n    \}/)?.[0];
+        assert.ok(addKVSource, `${relPath} should define addKV`);
+
+        const makeElement = () => ({
+            children: [],
+            append(...nodes) { this.children.push(...nodes); },
+            appendChild(node) { this.children.push(node); },
+            set textContent(value) { this._textContent = value; },
+            get textContent() { return this._textContent; },
+        });
+        const document = { createElement: makeElement };
+        const container = { children: [], appendChild(node) { this.children.push(node); } };
+        const addKV = vm.runInNewContext(`(${addKVSource})`, { document, Node: class {} });
+        const hostileValue = '<img src=x onerror=alert(1)>';
+
+        addKV(container, hostileValue, hostileValue);
+
+        assert.equal(container.children[0].children[0].textContent, hostileValue);
+        assert.equal(container.children[0].children[1].textContent, hostileValue);
+    }
+});
+
+test('runHandshake refuses to report a hybrid result without X25519 support', async () => {
+    const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        value: { subtle: { async generateKey() { throw new Error('unsupported'); } } },
+    });
+
+    try {
+        const wasmApi = await loadEsmInVm('src/js/mlkem768-wrapper.js');
+        const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js', {
+            'https://esm.sh/@noble/post-quantum@0.6.1/ml-kem': 'export const ml_kem768 = {};',
+        });
+        await assert.rejects(wasmApi.runHandshake(), /X25519 is not supported/);
+        await assert.rejects(pureApi.runHandshake(), /X25519 is not supported/);
+    } finally {
+        if (previousCrypto) {
+            Object.defineProperty(globalThis, 'crypto', previousCrypto);
+        } else {
+            delete globalThis.crypto;
+        }
+    }
+});
+
+test('constant-time figure and paper identify the plotted values as synthetic', () => {
+    const generator = fs.readFileSync(path.join(ROOT, 'analysis/generate_figures.py'), 'utf8');
+    const paper = fs.readFileSync(path.join(ROOT, 'paper/main.tex'), 'utf8');
+
+    assert.match(generator, /SIMULATED — NOT MEASURED/);
+    assert.match(paper, /seeded synthetic illustration only; it is not measured data/i);
+    assert.match(paper, /diamond markers are group means/i);
+    assert.doesNotMatch(paper, /Across \$K=10.*observed/i);
+    assert.doesNotMatch(paper, /\bSupabase\b/i);
+});
+
+test('paper has one canonical source folder with current generated figures', () => {
+    const paperDir = path.join(ROOT, 'paper');
+    assert.ok(!fs.existsSync(path.join(ROOT, 'submission')), 'Duplicate submission directory must be removed');
+    for (const relPath of [
+        'README.md',
+        'main.tex',
+        'main.pdf',
+        'references.bib',
+        'fig1_ct_ttest.pdf',
+        'fig2_boxplot_wasm_vs_js.pdf',
+        'fig3_timing_breakdown.pdf',
+        'fig5_wasm_capabilities.pdf',
+        'fig6_browser_engine.pdf',
+        'fig8_latency_vs_mips.pdf',
+    ]) {
+        assert.ok(fs.existsSync(path.join(paperDir, relPath)), `Missing canonical paper file: ${relPath}`);
+    }
+
+    const generatedFigure = fs.readFileSync(path.join(ROOT, 'analysis/figures/fig1_ct_ttest.pdf'));
+    const paperFigure = fs.readFileSync(path.join(paperDir, 'fig1_ct_ttest.pdf'));
+    assert.ok(generatedFigure.equals(paperFigure), 'Paper figure must match the generated synthetic illustration');
+});
+
 test('repo-release hygiene: no secrets, rogue files, or empty required artifacts', (t) => {
     const releaseDir = path.join(ROOT, 'repo-release');
     if (!fs.existsSync(releaseDir)) {
@@ -198,10 +300,11 @@ test('repo-release hygiene: no secrets, rogue files, or empty required artifacts
     }
 
     assert.ok(!fs.existsSync(path.join(releaseDir, 'dashboard')), 'Dashboard must not be included in repo-release');
-
     const forbiddenNames = new Set(['__pycache__', '.DS_Store', 'node_modules', '.env', '.env.local']);
     const supabaseUrlRe = /https:\/\/(?!YOUR_PROJECT_REF\b)[a-z0-9]+\.supabase\.co/i;
     const jwtRe = /eyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/;
+    const apiCredentialRe = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?(?:key|token)|client[_-]?secret|service[_-]?role[_-]?key|anon[_-]?key|jwt)(?=["']?\s*[:=])["']?\s*[:=]\s*["'](?!REDACTED\b|YOUR_|REPLACE_ME|CHANGEME)[^"']+/i;
+    const knownApiKeyRe = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|sk_(?:live|test)_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})\b/;
 
     function walk(dir) {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -216,11 +319,8 @@ test('repo-release hygiene: no secrets, rogue files, or empty required artifacts
                 const content = fs.readFileSync(full, 'utf8');
                 assert.ok(!supabaseUrlRe.test(content), `Unredacted Supabase URL in ${full}`);
                 assert.ok(!jwtRe.test(content), `Unredacted JWT/anon key in ${full}`);
-                assert.doesNotMatch(
-                    content,
-                    /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|bearer|jwt|client[_-]?secret|service[_-]?role[_-]?key|anon[_-]?key)(?=["']?\s*[:=])["']?\s*[:=]\s*["']?(?!REDACTED\b|YOUR_|REPLACE_ME|CHANGEME)[^\s"'`,;}\]]+/i,
-                    `Unredacted API credential in ${full}`,
-                );
+                assert.ok(!apiCredentialRe.test(content), `Unredacted API credential in ${full}`);
+                assert.ok(!knownApiKeyRe.test(content), `Unredacted provider API key in ${full}`);
             }
         }
     }

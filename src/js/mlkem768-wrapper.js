@@ -481,6 +481,9 @@ export async function runColdBenchmark(wasmUrl = './dist/mlkem768.js') {
 
 export async function runHandshake() {
     const hasX25519 = await checkX25519Support();
+    if (!hasX25519) {
+        throw new Error('X25519 is not supported; hybrid benchmark cannot run');
+    }
 
     let wasmInstantiationMs = 0;
     let mallocMs = 0;
@@ -535,13 +538,9 @@ export async function runHandshake() {
         }
 
         /* --- X25519 Key Generation --- */
-        let aliceX25519 = null;
-        let bobX25519 = null;
         const tXKeyGen0 = performance.now();
-        if (hasX25519) {
-            aliceX25519 = await x25519KeyGen();
-            bobX25519 = await x25519KeyGen();
-        }
+        const aliceX25519 = await x25519KeyGen();
+        const bobX25519 = await x25519KeyGen();
         x25519KeyGenMs += (performance.now() - tXKeyGen0);
 
         /* --- Bob ML-KEM Encapsulation --- */
@@ -605,20 +604,8 @@ export async function runHandshake() {
 
         /* --- X25519 Shared Secret Derivation --- */
         const tXDerive0 = performance.now();
-        if (hasX25519) {
-            try {
-                aliceXSS = await x25519Derive(aliceX25519.privateKey, bobX25519.publicKey);
-                bobXSS = await x25519Derive(bobX25519.privateKey, aliceX25519.publicKey);
-            } catch (e) {
-                /* Re-throw security-critical errors (e.g., all-zero shared secret).
-                 * Only swallow benign operational failures from keygen quirks. */
-                if (e.message && e.message.includes('all-zero')) {
-                    throw e;
-                }
-                /* If derivation fails despite keygen working (rare Safari quirk),
-                 * continue with zeroed arrays for benchmark completeness only. */
-            }
-        }
+        aliceXSS = await x25519Derive(aliceX25519.privateKey, bobX25519.publicKey);
+        bobXSS = await x25519Derive(bobX25519.privateKey, aliceX25519.publicKey);
         x25519DeriveMs += (performance.now() - tXDerive0);
         const x25519ExchangeMs = x25519DeriveMs; // For backward compatibility
 
