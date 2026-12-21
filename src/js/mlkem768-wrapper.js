@@ -11,7 +11,8 @@ import {
     timeBasedWarmup,
     summarizeTimingResults,
     computeSustainedStats,
-    trackTabVisibility
+    trackTabVisibility,
+    validateMlkemEncapsulationKey
 } from './benchmark-utils.js';
 
 const MLKEM_PUBLICKEYBYTES = 1184;
@@ -128,7 +129,7 @@ export async function mlkemKeyGen() {
 
 /** Encapsulate to a public key. Returns {ct, ss, timeMs}. */
 export async function mlkemEncaps(pk) {
-    if (pk.length !== MLKEM_PUBLICKEYBYTES) throw new Error('Bad pk length');
+    validateMlkemEncapsulationKey(pk);
     const ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
     const ssPtr = _malloc(MLKEM_SSBYTES);
     const pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
@@ -150,6 +151,31 @@ export async function mlkemEncaps(pk) {
     }
 }
 
+/**
+ * Verify FIPS 203 §7.3 decapsulation key integrity:
+ * SHA3-256(sk[1152..2336]) must equal sk[2336..2368] (constant-time compare).
+ */
+function _validateDecapsulationKeyOnHeap(skPtr) {
+    const EK_OFFSET = 1152;
+    const H_OFFSET = 2336;
+    const hPtr = _malloc(32);
+    try {
+        Module.ccall('sha3_256_wasm', null, ['number', 'number', 'number'], [hPtr, skPtr + EK_OFFSET, MLKEM_PUBLICKEYBYTES]);
+        const computed = Module.HEAPU8.subarray(hPtr, hPtr + 32);
+        const embedded = Module.HEAPU8.subarray(skPtr + H_OFFSET, skPtr + H_OFFSET + 32);
+        let diff = 0;
+        for (let i = 0; i < 32; i++) {
+            diff |= computed[i] ^ embedded[i];
+        }
+        if (diff !== 0) {
+            throw new Error('Invalid ML-KEM-768 decapsulation key: H(ek) hash check failed (FIPS 203 §7.3)');
+        }
+    } finally {
+        _zeroize(hPtr, 32);
+        _free(hPtr);
+    }
+}
+
 /** Decapsulate with a secret key. Returns {ss, timeMs}. */
 export async function mlkemDecaps(ct, sk) {
     if (ct.length !== MLKEM_CIPHERTEXTBYTES) throw new Error('Bad ct length');
@@ -160,6 +186,7 @@ export async function mlkemDecaps(ct, sk) {
     try {
         heapWrite(ct, ctPtr, MLKEM_CIPHERTEXTBYTES);
         heapWrite(sk, skPtr, MLKEM_SECRETKEYBYTES);
+        _validateDecapsulationKeyOnHeap(skPtr);
         const t0 = performance.now();
         const ret = Module.ccall('mlkem_dec', 'number', ['number', 'number', 'number'], [ssPtr, ctPtr, skPtr]);
         const t1 = performance.now();
@@ -469,7 +496,9 @@ export async function runColdBenchmark(wasmUrl = './dist/mlkem768.js') {
             warmupIterations: 0,
             warmupDurationMs: 0,
             keysMatch: result.keysMatch,
+            aeadMatch: result.aeadMatch,
             timing: result.timing,
+            iterations: [result.timing],
             coldLatencyMs,
             sizes: result.sizes
         };
@@ -496,6 +525,8 @@ export async function runHandshake() {
     let hkdfMs = 0;
     let aesGcmEncryptMs = 0;
     let aesGcmDecryptMs = 0;
+    let clientHandshakeMs = 0;
+    let serverHandshakeMs = 0;
 
     // Consume wasmInstantiationTimeMs once so subsequent warm-start handshakes report 0
     wasmInstantiationMs = wasmInstantiationTimeMs;
@@ -512,18 +543,22 @@ export async function runHandshake() {
     const tHandshakeStart = performance.now();
 
     try {
-        /* --- Alice ML-KEM KeyGen --- */
+        /* --- Client (Alice): ML-KEM KeyGen --- */
         const tMalloc0 = performance.now();
         let alicePkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
         let aliceSkPtr = _malloc(MLKEM_SECRETKEYBYTES);
-        mallocMs += (performance.now() - tMalloc0);
+        const keyGenMalloc = performance.now() - tMalloc0;
+        mallocMs += keyGenMalloc;
+        clientHandshakeMs += keyGenMalloc;
 
         let alicePk;
         try {
             const tKeyGen0 = performance.now();
             const retKeyGen = Module.ccall('mlkem_keypair', 'number', ['number', 'number'], [alicePkPtr, aliceSkPtr]);
             if (retKeyGen !== 0) throw new Error('mlkem_keypair failed: ' + retKeyGen);
-            mlkemKeyGenMs += (performance.now() - tKeyGen0);
+            const keyGenExec = performance.now() - tKeyGen0;
+            mlkemKeyGenMs += keyGenExec;
+            clientHandshakeMs += keyGenExec;
 
             const tBound0 = performance.now();
             alicePk = heapRead(alicePkPtr, MLKEM_PUBLICKEYBYTES);
@@ -531,32 +566,45 @@ export async function runHandshake() {
             _zeroize(aliceSkPtr, MLKEM_SECRETKEYBYTES);
             _free(aliceSkPtr); aliceSkPtr = 0;
             _free(alicePkPtr); alicePkPtr = 0;
-            boundaryMs += (performance.now() - tBound0);
+            const keyGenBound = performance.now() - tBound0;
+            boundaryMs += keyGenBound;
+            clientHandshakeMs += keyGenBound;
         } finally {
             if (aliceSkPtr) { _zeroize(aliceSkPtr, MLKEM_SECRETKEYBYTES); _free(aliceSkPtr); }
             if (alicePkPtr) { _free(alicePkPtr); }
         }
 
-        /* --- X25519 Key Generation --- */
-        const tXKeyGen0 = performance.now();
+        /* --- X25519 Key Generation (timed per peer) --- */
+        const tAliceXKeyGen0 = performance.now();
         const aliceX25519 = await x25519KeyGen();
-        const bobX25519 = await x25519KeyGen();
-        x25519KeyGenMs += (performance.now() - tXKeyGen0);
+        const aliceXKeyGen = performance.now() - tAliceXKeyGen0;
+        clientHandshakeMs += aliceXKeyGen;
 
-        /* --- Bob ML-KEM Encapsulation --- */
+        const tBobXKeyGen0 = performance.now();
+        const bobX25519 = await x25519KeyGen();
+        const bobXKeyGen = performance.now() - tBobXKeyGen0;
+        serverHandshakeMs += bobXKeyGen;
+        x25519KeyGenMs += aliceXKeyGen + bobXKeyGen;
+
+        /* --- Server (Bob): ML-KEM Encapsulation --- */
         const tMalloc1 = performance.now();
+        validateMlkemEncapsulationKey(alicePk);
         let ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
         let ssEncPtr = _malloc(MLKEM_SSBYTES);
         let pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
         heapWrite(alicePk, pkPtr, MLKEM_PUBLICKEYBYTES);
-        mallocMs += (performance.now() - tMalloc1);
+        const encapsMalloc = performance.now() - tMalloc1;
+        mallocMs += encapsMalloc;
+        serverHandshakeMs += encapsMalloc;
 
         let ct;
         try {
             const tEncaps0 = performance.now();
             const retEnc = Module.ccall('mlkem_enc', 'number', ['number', 'number', 'number'], [ctPtr, ssEncPtr, pkPtr]);
             if (retEnc !== 0) throw new Error('mlkem_enc failed: ' + retEnc);
-            mlkemEncapsMs += (performance.now() - tEncaps0);
+            const encapsExec = performance.now() - tEncaps0;
+            mlkemEncapsMs += encapsExec;
+            serverHandshakeMs += encapsExec;
 
             const tBound1 = performance.now();
             ct = heapRead(ctPtr, MLKEM_CIPHERTEXTBYTES);
@@ -566,27 +614,34 @@ export async function runHandshake() {
             _free(ctPtr); ctPtr = 0;
             _free(ssEncPtr); ssEncPtr = 0;
             _free(pkPtr); pkPtr = 0;
-            boundaryMs += (performance.now() - tBound1);
+            const encapsBound = performance.now() - tBound1;
+            boundaryMs += encapsBound;
+            serverHandshakeMs += encapsBound;
         } finally {
             if (ssEncPtr) { _zeroize(ssEncPtr, MLKEM_SSBYTES); _free(ssEncPtr); }
             if (pkPtr) { _zeroize(pkPtr, MLKEM_PUBLICKEYBYTES); _free(pkPtr); }
             if (ctPtr) { _free(ctPtr); }
         }
 
-        /* --- Alice ML-KEM Decapsulation --- */
+        /* --- Client (Alice): ML-KEM Decapsulation --- */
         const tMalloc2 = performance.now();
         let ssDecPtr = _malloc(MLKEM_SSBYTES);
         let ctDecPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
         let skDecPtr = _malloc(MLKEM_SECRETKEYBYTES);
         heapWrite(ct, ctDecPtr, MLKEM_CIPHERTEXTBYTES);
         heapWrite(aliceSk, skDecPtr, MLKEM_SECRETKEYBYTES);
-        mallocMs += (performance.now() - tMalloc2);
+        _validateDecapsulationKeyOnHeap(skDecPtr);
+        const decapsMalloc = performance.now() - tMalloc2;
+        mallocMs += decapsMalloc;
+        clientHandshakeMs += decapsMalloc;
 
         try {
             const tDecaps0 = performance.now();
             const retDec = Module.ccall('mlkem_dec', 'number', ['number', 'number', 'number'], [ssDecPtr, ctDecPtr, skDecPtr]);
             if (retDec !== 0) throw new Error('mlkem_dec failed: ' + retDec);
-            mlkemDecapsMs += (performance.now() - tDecaps0);
+            const decapsExec = performance.now() - tDecaps0;
+            mlkemDecapsMs += decapsExec;
+            clientHandshakeMs += decapsExec;
 
             const tBound2 = performance.now();
             ssDec = heapRead(ssDecPtr, MLKEM_SSBYTES);
@@ -595,25 +650,41 @@ export async function runHandshake() {
             _free(ssDecPtr); ssDecPtr = 0;
             _free(ctDecPtr); ctDecPtr = 0;
             _free(skDecPtr); skDecPtr = 0;
-            boundaryMs += (performance.now() - tBound2);
+            const decapsBound = performance.now() - tBound2;
+            boundaryMs += decapsBound;
+            clientHandshakeMs += decapsBound;
         } finally {
             if (ssDecPtr) { _zeroize(ssDecPtr, MLKEM_SSBYTES); _free(ssDecPtr); }
             if (skDecPtr) { _zeroize(skDecPtr, MLKEM_SECRETKEYBYTES); _free(skDecPtr); }
             if (ctDecPtr) { _free(ctDecPtr); }
         }
 
-        /* --- X25519 Shared Secret Derivation --- */
-        const tXDerive0 = performance.now();
+        /* --- X25519 Shared Secret Derivation (timed per peer) --- */
+        const tAliceXDerive0 = performance.now();
         aliceXSS = await x25519Derive(aliceX25519.privateKey, bobX25519.publicKey);
+        const aliceXDerive = performance.now() - tAliceXDerive0;
+        clientHandshakeMs += aliceXDerive;
+
+        const tBobXDerive0 = performance.now();
         bobXSS = await x25519Derive(bobX25519.privateKey, aliceX25519.publicKey);
-        x25519DeriveMs += (performance.now() - tXDerive0);
+        const bobXDerive = performance.now() - tBobXDerive0;
+        serverHandshakeMs += bobXDerive;
+        x25519DeriveMs += aliceXDerive + bobXDerive;
         const x25519ExchangeMs = x25519DeriveMs; // For backward compatibility
 
-        /* --- Hybrid Key Derivation --- */
-        const tKdf0 = performance.now();
-        aliceKey = await deriveSessionKey(ssEnc, aliceXSS);
-        bobKey = await deriveSessionKey(ssDec, bobXSS);
-        hkdfMs += (performance.now() - tKdf0);
+        /* --- Hybrid Key Derivation (timed per peer) --- */
+        const tAliceKdf0 = performance.now();
+        aliceKey = await deriveSessionKey(ssDec, aliceXSS);
+        const aliceKdf = performance.now() - tAliceKdf0;
+        clientHandshakeMs += aliceKdf;
+
+        const tBobKdf0 = performance.now();
+        bobKey = await deriveSessionKey(ssEnc, bobXSS);
+        const bobKdf = performance.now() - tBobKdf0;
+        serverHandshakeMs += bobKdf;
+        hkdfMs += aliceKdf + bobKdf;
+
+        const keyExchangeOnlyMs = clientHandshakeMs + serverHandshakeMs;
 
         /* Verify key agreement */
         const keysMatch = (aliceKey.length === bobKey.length) && aliceKey.every((v, i) => v === bobKey[i]);
@@ -630,11 +701,14 @@ export async function runHandshake() {
         const decrypted = await aesGcmDecrypt(bobKey, ciphertext, iv);
         aesGcmDecryptMs += (performance.now() - tAesDec0);
 
+        const aeadMatch = (decrypted.length === plaintext.length) && decrypted.every((v, i) => v === plaintext[i]);
+
         const tHandshakeEnd = performance.now();
         const totalHandshakeMs = tHandshakeEnd - tHandshakeStart;
 
         return {
             keysMatch,
+            aeadMatch,
             timing: {
                 wasmInstantiationMs: +wasmInstantiationMs.toFixed(3),
                 mallocMs: +mallocMs.toFixed(3),
@@ -648,6 +722,9 @@ export async function runHandshake() {
                 hkdfMs: +hkdfMs.toFixed(3),
                 aesGcmEncryptMs: +aesGcmEncryptMs.toFixed(3),
                 aesGcmDecryptMs: +aesGcmDecryptMs.toFixed(3),
+                clientHandshakeMs: +clientHandshakeMs.toFixed(3),
+                serverHandshakeMs: +serverHandshakeMs.toFixed(3),
+                keyExchangeOnlyMs: +keyExchangeOnlyMs.toFixed(3),
                 totalHandshakeMs: +totalHandshakeMs.toFixed(3)
             },
             sizes: {
@@ -702,6 +779,7 @@ export async function runBenchmarkN(n = 50) {
             warmupIterations: warmupInfo.iters,
             warmupDurationMs: warmupInfo.durationMs,
             keysMatch: results.every(r => r.keysMatch),
+            aeadMatch: results.every(r => r.aeadMatch),
             timing,
             iterations,   // Step B: raw per-iteration 12-phase timing vectors
             sizes: results[0].sizes
@@ -754,6 +832,14 @@ export async function selfTest() {
     const hybridMatch = aliceKey.every((v, i) => v === bobKey[i]);
     checks.push({ name: 'hybrid key agreement', actual: hybridMatch, expected: true });
 
+    /* AES-256-GCM round-trip integrity */
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const pt = crypto.getRandomValues(new Uint8Array(64));
+    const ctAead = await aesGcmEncrypt(aliceKey, pt, iv);
+    const decAead = await aesGcmDecrypt(bobKey, ctAead, iv);
+    const aeadMatch = decAead.length === pt.length && decAead.every((v, i) => v === pt[i]);
+    checks.push({ name: 'AES-256-GCM round-trip integrity', actual: aeadMatch, expected: true });
+
     /* Zeroize */
     kp.sk.fill(0); enc.ss.fill(0); dec.ss.fill(0);
     aliceXSS.fill(0); bobXSS.fill(0); aliceKey.fill(0); bobKey.fill(0);
@@ -805,8 +891,9 @@ export async function verifyConstantTimeRejection(n = 100) {
 
     const mean   = arr => arr.reduce((a, b) => a + b, 0) / arr.length;
     const stdDev = arr => {
+        if (arr.length < 2) return 0;
         const m = mean(arr);
-        return Math.sqrt(arr.map(x => (x - m) ** 2).reduce((a, b) => a + b, 0) / arr.length);
+        return Math.sqrt(arr.map(x => (x - m) ** 2).reduce((a, b) => a + b, 0) / (arr.length - 1));
     };
 
     const mV = mean(validTimes),   sV = stdDev(validTimes);

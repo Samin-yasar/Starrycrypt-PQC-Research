@@ -136,6 +136,32 @@ export function measureBaselineMips() {
 }
 
 /**
+ * Validate an ML-KEM-768 encapsulation key per FIPS 203 §7.2:
+ *   1. Exact byte length of 1,184 bytes (3 * 384 packed polyvec + 32-byte seed).
+ *   2. Every 12-bit coefficient in the first 1,152 bytes must satisfy coeff < 3329.
+ * Throws an Error if invalid.
+ */
+export function validateMlkemEncapsulationKey(pk) {
+    const EXPECTED_LEN = 1184;
+    const POLYVEC_BYTES = 1152;
+    const Q = 3329;
+
+    if (!(pk instanceof Uint8Array) || pk.length !== EXPECTED_LEN) {
+        throw new Error(`Invalid ML-KEM-768 encapsulation key length: expected ${EXPECTED_LEN}, got ${pk?.length ?? 'non-Uint8Array'}`);
+    }
+    for (let i = 0; i < POLYVEC_BYTES; i += 3) {
+        const b0 = pk[i];
+        const b1 = pk[i + 1];
+        const b2 = pk[i + 2];
+        const c0 = b0 | ((b1 & 0x0f) << 8);
+        const c1 = (b1 >> 4) | (b2 << 4);
+        if (c0 >= Q || c1 >= Q) {
+            throw new Error(`Invalid ML-KEM-768 encapsulation key: coefficient >= ${Q} (FIPS 203 §7.2 modulus check failed)`);
+        }
+    }
+}
+
+/**
  * Look up t_{0.975, df} (95% two-sided CI critical value) with linear interpolation.
  */
 export function tCritical(df) {
@@ -149,13 +175,13 @@ export function tCritical(df) {
         [40, 2.021], [50, 2.009],[60, 2.000],[80, 1.990],[100, 1.984],
         [120, 1.980],[200, 1.972]
     ];
-    for (const [d, t] of TABLE) {
-        if (df <= d) return t;
-    }
+    if (df <= TABLE[0][0]) return TABLE[0][1];
     for (let i = 0; i < TABLE.length - 1; i++) {
         const [d0, t0] = TABLE[i];
         const [d1, t1] = TABLE[i + 1];
-        if (df > d0 && df <= d1) {
+        if (df === d0) return t0;
+        if (df === d1) return t1;
+        if (df > d0 && df < d1) {
             return t0 + (t1 - t0) * (df - d0) / (d1 - d0);
         }
     }
@@ -277,8 +303,9 @@ export function summarizeTimingResults(results) {
         return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
     };
     const stdDev = arr => {
+        if (arr.length < 2) return 0;
         const m = mean(arr);
-        return Math.sqrt(arr.map(x => (x - m) ** 2).reduce((a, b) => a + b, 0) / arr.length);
+        return Math.sqrt(arr.map(x => (x - m) ** 2).reduce((a, b) => a + b, 0) / (arr.length - 1));
     };
     const percentile = (arr, p) => {
         const s = [...arr].sort((a, b) => a - b);
@@ -380,17 +407,48 @@ export async function simdThroughputProbe() {
             simd_loop(100);
         }
 
-        const iters = 100000;
+        // Adaptively scale iterations so both scalar and SIMD timings exceed
+        // 20 ms, avoiding 0 ms quantization on 1 ms-clamped browser timers.
+        const MIN_SAMPLE_MS = 20;
+        const MAX_ITERS = 25600000;
+        let iters = 100000;
+        while (iters < MAX_ITERS) {
+            const t0 = performance.now();
+            simd_loop(iters);
+            const dt = performance.now() - t0;
+            if (dt >= MIN_SAMPLE_MS) break;
+            iters = Math.min(MAX_ITERS, iters * 4);
+        }
 
-        const scalarStart = performance.now();
-        scalar_loop(iters * 4);
-        const scalarTimingMs = performance.now() - scalarStart;
+        const TRIALS = 5;
+        const scalarSamples = [];
+        const simdSamples = [];
+        for (let t = 0; t < TRIALS; t++) {
+            const scalarStart = performance.now();
+            scalar_loop(iters * 4);
+            scalarSamples.push(performance.now() - scalarStart);
 
-        const simdStart = performance.now();
-        simd_loop(iters);
-        const simdTimingMs = performance.now() - simdStart;
+            const simdStart = performance.now();
+            simd_loop(iters);
+            simdSamples.push(performance.now() - simdStart);
+        }
 
-        const simdSpeedupRatio = simdTimingMs > 0 ? scalarTimingMs / simdTimingMs : 1.0;
+        scalarSamples.sort((a, b) => a - b);
+        simdSamples.sort((a, b) => a - b);
+        const mid = Math.floor(TRIALS / 2);
+        const scalarTimingMs = scalarSamples[mid];
+        const simdTimingMs = simdSamples[mid];
+
+        if (simdTimingMs <= 0 || scalarTimingMs <= 0) {
+            return {
+                simdSpeedupRatio: 1.0,
+                simdVerified: 'inconclusive',
+                simdTimingMs: +simdTimingMs.toFixed(3),
+                scalarTimingMs: +scalarTimingMs.toFixed(3)
+            };
+        }
+
+        const simdSpeedupRatio = scalarTimingMs / simdTimingMs;
 
         return {
             simdSpeedupRatio: +simdSpeedupRatio.toFixed(2),

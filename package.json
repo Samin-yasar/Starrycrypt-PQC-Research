@@ -9,16 +9,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Samin-yasar/Starrycrypt-PQC-Research.git"
+    "url": "git+https://github.com/Samin-yasar/Starrycrypt-PQC-Research-Main.git"
   },
   "keywords": [],
   "author": "Samin Yasar",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/Samin-yasar/Starrycrypt-PQC-Research/issues"
+    "url": "https://github.com/Samin-yasar/Starrycrypt-PQC-Research-Main/issues"
   },
-  "homepage": "https://github.com/Samin-yasar/Starrycrypt-PQC-Research#readme",
+  "homepage": "https://research.samin-yasar.dev/starrycrypt-pqc/",
   "dependencies": {
     "@noble/post-quantum": "^0.6.1",
     "selenium-webdriver": "^4.43.0"

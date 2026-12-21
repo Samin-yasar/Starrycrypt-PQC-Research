@@ -61,15 +61,7 @@ def ci95(series):
 def get_ci_error(sub):
     if len(sub) == 0:
         return 0
-    # Use reported CI columns if present in v3 schema
-    if 'total_handshake_ci_lo' in sub.columns and 'total_handshake_ci_hi' in sub.columns:
-        ci_lo = sub['total_handshake_ci_lo'].dropna()
-        ci_hi = sub['total_handshake_ci_hi'].dropna()
-        if len(ci_lo) > 0 and len(ci_hi) > 0:
-            half_width = (ci_hi.mean() - ci_lo.mean()) / 2
-            if not np.isnan(half_width):
-                return half_width
-    # Fallback to computing standard CI from data points
+    # Compute 95% CI of the group mean across sessions (never average per-session CI widths)
     target_col = 'total_handshake_mean' if 'total_handshake_mean' in sub.columns else sub.columns[0]
     return ci95(sub[target_col].dropna())
 

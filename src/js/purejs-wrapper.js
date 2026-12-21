@@ -292,7 +292,9 @@ export async function runColdBenchmark() {
             warmupIterations: 0,
             warmupDurationMs: 0,
             keysMatch: result.keysMatch,
+            aeadMatch: result.aeadMatch,
             timing: result.timing,
+            iterations: [result.timing],
             coldLatencyMs: +result.timing.totalHandshakeMs.toFixed(3),
             sizes: result.sizes
         };
@@ -318,112 +320,140 @@ export async function runHandshake() {
     let hkdfMs = 0;
     let aesGcmEncryptMs = 0;
     let aesGcmDecryptMs = 0;
+    let clientHandshakeMs = 0;
+    let serverHandshakeMs = 0;
+
+    let aliceSk = null;
+    let ssEnc = null;
+    let ssDec = null;
+    let aliceXSS = new Uint8Array(32);
+    let bobXSS = new Uint8Array(32);
+    let aliceKey = null;
+    let bobKey = null;
 
     const tHandshakeStart = performance.now();
 
-    /* --- Alice ML-KEM KeyGen --- */
-    const tKeyGen0 = performance.now();
-    const aliceMlkem = await mlkemKeyGen();
-    mlkemKeyGenMs += (performance.now() - tKeyGen0);
-
-    /* --- X25519 Key Generation --- */
-    let aliceX25519;
-    let bobX25519;
-    const tXKeyGen0 = performance.now();
     try {
-        aliceX25519 = await x25519KeyGen();
-        bobX25519 = await x25519KeyGen();
-    } catch (error) {
-        aliceMlkem.sk.fill(0);
-        throw error;
-    }
-    x25519KeyGenMs += (performance.now() - tXKeyGen0);
+        /* --- Client (Alice): ML-KEM KeyGen (synchronous, matching WASM ccall) --- */
+        const tKeyGen0 = performance.now();
+        const aliceMlkem = ml_kem768.keygen();
+        const keyGenExec = performance.now() - tKeyGen0;
+        mlkemKeyGenMs += keyGenExec;
+        clientHandshakeMs += keyGenExec;
+        aliceSk = aliceMlkem.secretKey;
 
-    /* --- Bob ML-KEM Encapsulation --- */
-    const tEncaps0 = performance.now();
-    const aliceEnc = await mlkemEncaps(aliceMlkem.pk);
-    mlkemEncapsMs += (performance.now() - tEncaps0);
+        /* --- X25519 Key Generation (timed per peer) --- */
+        const tAliceXKeyGen0 = performance.now();
+        const aliceX25519 = await x25519KeyGen();
+        const aliceXKeyGen = performance.now() - tAliceXKeyGen0;
+        clientHandshakeMs += aliceXKeyGen;
 
-    /* --- Alice ML-KEM Decapsulation --- */
-    const tDecaps0 = performance.now();
-    const bobDec = await mlkemDecaps(aliceEnc.ct, aliceMlkem.sk);
-    mlkemDecapsMs += (performance.now() - tDecaps0);
+        const tBobXKeyGen0 = performance.now();
+        const bobX25519 = await x25519KeyGen();
+        const bobXKeyGen = performance.now() - tBobXKeyGen0;
+        serverHandshakeMs += bobXKeyGen;
+        x25519KeyGenMs += aliceXKeyGen + bobXKeyGen;
 
-    /* --- X25519 Shared Secret Derivation --- */
-    let aliceXSS = new Uint8Array(32);
-    let bobXSS = new Uint8Array(32);
-    const tXDerive0 = performance.now();
-    try {
+        /* --- Server (Bob): ML-KEM Encapsulation (synchronous, matching WASM ccall) --- */
+        const tEncaps0 = performance.now();
+        const aliceEnc = ml_kem768.encapsulate(aliceMlkem.publicKey);
+        const encapsExec = performance.now() - tEncaps0;
+        mlkemEncapsMs += encapsExec;
+        serverHandshakeMs += encapsExec;
+        ssEnc = aliceEnc.sharedSecret;
+
+        /* --- Client (Alice): ML-KEM Decapsulation (synchronous, matching WASM ccall) --- */
+        const tDecaps0 = performance.now();
+        ssDec = ml_kem768.decapsulate(aliceEnc.cipherText, aliceSk);
+        const decapsExec = performance.now() - tDecaps0;
+        mlkemDecapsMs += decapsExec;
+        clientHandshakeMs += decapsExec;
+
+        /* --- X25519 Shared Secret Derivation (timed per peer) --- */
+        const tAliceXDerive0 = performance.now();
         aliceXSS = await x25519Derive(aliceX25519.privateKey, bobX25519.publicKey);
+        const aliceXDerive = performance.now() - tAliceXDerive0;
+        clientHandshakeMs += aliceXDerive;
+
+        const tBobXDerive0 = performance.now();
         bobXSS = await x25519Derive(bobX25519.privateKey, aliceX25519.publicKey);
-    } catch (error) {
-        aliceMlkem.sk.fill(0);
-        aliceEnc.ss.fill(0);
-        bobDec.ss.fill(0);
-        aliceXSS.fill(0);
-        bobXSS.fill(0);
-        throw error;
+        const bobXDerive = performance.now() - tBobXDerive0;
+        serverHandshakeMs += bobXDerive;
+        x25519DeriveMs += aliceXDerive + bobXDerive;
+        const x25519ExchangeMs = x25519DeriveMs; // For backward compatibility
+
+        /* --- Hybrid Key Derivation (timed per peer) --- */
+        const tAliceKdf0 = performance.now();
+        aliceKey = await deriveSessionKey(ssDec, aliceXSS);
+        const aliceKdf = performance.now() - tAliceKdf0;
+        clientHandshakeMs += aliceKdf;
+
+        const tBobKdf0 = performance.now();
+        bobKey = await deriveSessionKey(ssEnc, bobXSS);
+        const bobKdf = performance.now() - tBobKdf0;
+        serverHandshakeMs += bobKdf;
+        hkdfMs += aliceKdf + bobKdf;
+
+        const keyExchangeOnlyMs = clientHandshakeMs + serverHandshakeMs;
+
+        /* Verify key agreement */
+        const keysMatch = (aliceKey.length === bobKey.length) && aliceKey.every((v, i) => v === bobKey[i]);
+
+        /* AES-GCM round-trip benchmark */
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const plaintext = crypto.getRandomValues(new Uint8Array(1024));
+
+        const tAesEnc0 = performance.now();
+        const ciphertext = await aesGcmEncrypt(aliceKey, plaintext, iv);
+        aesGcmEncryptMs += (performance.now() - tAesEnc0);
+
+        const tAesDec0 = performance.now();
+        const decrypted = await aesGcmDecrypt(bobKey, ciphertext, iv);
+        aesGcmDecryptMs += (performance.now() - tAesDec0);
+
+        const aeadMatch = (decrypted.length === plaintext.length) && decrypted.every((v, i) => v === plaintext[i]);
+
+        const tHandshakeEnd = performance.now();
+        const totalHandshakeMs = tHandshakeEnd - tHandshakeStart;
+
+        return {
+            keysMatch,
+            aeadMatch,
+            timing: {
+                wasmInstantiationMs: +wasmInstantiationMs.toFixed(3),
+                mallocMs: +mallocMs.toFixed(3),
+                mlkemKeyGenMs: +mlkemKeyGenMs.toFixed(3),
+                mlkemEncapsMs: +mlkemEncapsMs.toFixed(3),
+                mlkemDecapsMs: +mlkemDecapsMs.toFixed(3),
+                boundaryMs: +boundaryMs.toFixed(3),
+                x25519KeyGenMs: +x25519KeyGenMs.toFixed(3),
+                x25519DeriveMs: +x25519DeriveMs.toFixed(3),
+                x25519ExchangeMs: +x25519ExchangeMs.toFixed(3), // backward compatibility
+                hkdfMs: +hkdfMs.toFixed(3),
+                aesGcmEncryptMs: +aesGcmEncryptMs.toFixed(3),
+                aesGcmDecryptMs: +aesGcmDecryptMs.toFixed(3),
+                clientHandshakeMs: +clientHandshakeMs.toFixed(3),
+                serverHandshakeMs: +serverHandshakeMs.toFixed(3),
+                keyExchangeOnlyMs: +keyExchangeOnlyMs.toFixed(3),
+                totalHandshakeMs: +totalHandshakeMs.toFixed(3)
+            },
+            sizes: {
+                mlkemPublicKeyBytes: MLKEM_PUBLICKEYBYTES,
+                mlkemSecretKeyBytes: MLKEM_SECRETKEYBYTES,
+                mlkemCiphertextBytes: MLKEM_CIPHERTEXTBYTES,
+                mlkemSharedSecretBytes: MLKEM_SSBYTES,
+                sessionKeyBytes: 32,
+                aesCiphertextBytes: ciphertext.length
+            }
+        };
+    } finally {
+        /* Zeroize JS-accessible secrets even if an error is thrown. */
+        aliceSk?.fill(0);
+        ssEnc?.fill(0);
+        ssDec?.fill(0);
+        aliceXSS?.fill(0); bobXSS?.fill(0);
+        aliceKey?.fill(0); bobKey?.fill(0);
     }
-    x25519DeriveMs += (performance.now() - tXDerive0);
-    const x25519ExchangeMs = x25519DeriveMs; // For backward compatibility
-
-    /* --- Hybrid Key Derivation --- */
-    const tKdf0 = performance.now();
-    const aliceKey = await deriveSessionKey(aliceEnc.ss, aliceXSS);
-    const bobKey = await deriveSessionKey(bobDec.ss, bobXSS);
-    hkdfMs += (performance.now() - tKdf0);
-
-    /* Verify key agreement */
-    const keysMatch = (aliceKey.length === bobKey.length) && aliceKey.every((v, i) => v === bobKey[i]);
-
-    /* AES-GCM round-trip benchmark */
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const plaintext = crypto.getRandomValues(new Uint8Array(1024));
-
-    const tAesEnc0 = performance.now();
-    const ciphertext = await aesGcmEncrypt(aliceKey, plaintext, iv);
-    aesGcmEncryptMs += (performance.now() - tAesEnc0);
-
-    const tAesDec0 = performance.now();
-    const decrypted = await aesGcmDecrypt(bobKey, ciphertext, iv);
-    aesGcmDecryptMs += (performance.now() - tAesDec0);
-
-    const tHandshakeEnd = performance.now();
-    const totalHandshakeMs = tHandshakeEnd - tHandshakeStart;
-
-    /* Zeroize JS-accessible secrets. */
-    aliceMlkem.sk.fill(0);
-    aliceEnc.ss.fill(0);
-    bobDec.ss.fill(0);
-    aliceXSS.fill(0); bobXSS.fill(0);
-    aliceKey.fill(0); bobKey.fill(0);
-
-    return {
-        keysMatch,
-        timing: {
-            wasmInstantiationMs: +wasmInstantiationMs.toFixed(3),
-            mallocMs: +mallocMs.toFixed(3),
-            mlkemKeyGenMs: +mlkemKeyGenMs.toFixed(3),
-            mlkemEncapsMs: +mlkemEncapsMs.toFixed(3),
-            mlkemDecapsMs: +mlkemDecapsMs.toFixed(3),
-            boundaryMs: +boundaryMs.toFixed(3),
-            x25519KeyGenMs: +x25519KeyGenMs.toFixed(3),
-            x25519DeriveMs: +x25519DeriveMs.toFixed(3),
-            x25519ExchangeMs: +x25519ExchangeMs.toFixed(3), // backward compatibility
-            hkdfMs: +hkdfMs.toFixed(3),
-            aesGcmEncryptMs: +aesGcmEncryptMs.toFixed(3),
-            aesGcmDecryptMs: +aesGcmDecryptMs.toFixed(3),
-            totalHandshakeMs: +totalHandshakeMs.toFixed(3)
-        },
-        sizes: {
-            mlkemPublicKeyBytes: MLKEM_PUBLICKEYBYTES,
-            mlkemSecretKeyBytes: MLKEM_SECRETKEYBYTES,
-            mlkemCiphertextBytes: MLKEM_CIPHERTEXTBYTES,
-            mlkemSharedSecretBytes: MLKEM_SSBYTES,
-            sessionKeyBytes: 32,
-            aesCiphertextBytes: ciphertext.length
-        }
-    };
 }
 
 export async function runBenchmarkN(n = 50) {
@@ -458,6 +488,7 @@ export async function runBenchmarkN(n = 50) {
             warmupIterations: warmupInfo.iters,
             warmupDurationMs: warmupInfo.durationMs,
             keysMatch: results.every(r => r.keysMatch),
+            aeadMatch: results.every(r => r.aeadMatch),
             timing,
             iterations,   // Step B: raw per-iteration 12-phase timing vectors
             sizes: results[0].sizes

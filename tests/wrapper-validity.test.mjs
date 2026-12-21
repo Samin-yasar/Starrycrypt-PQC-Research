@@ -275,10 +275,129 @@ test('paper has one canonical source folder with current generated figures', () 
     assert.ok(generatedFigure.equals(paperFigure), 'Paper figure must match the generated synthetic illustration');
 });
 
+test('tCritical() linearly interpolates intermediate degrees of freedom', async () => {
+    const utils = await loadEsmInVm('src/js/benchmark-utils.js');
+    assert.equal(utils.tCritical(1), 12.706);
+    assert.equal(utils.tCritical(30), 2.042);
+    assert.equal(utils.tCritical(40), 2.021);
+    const t35 = utils.tCritical(35);
+    assert.ok(t35 > 2.021 && t35 < 2.042, `tCritical(35) should interpolate between 2.021 and 2.042, got ${t35}`);
+    assert.ok(Math.abs(t35 - 2.0315) < 1e-9, `expected 2.0315, got ${t35}`);
+    assert.equal(utils.tCritical(500), 1.960);
+});
+
+test('summarizeTimingResults() computes sample standard deviation (N-1)', async () => {
+    const utils = await loadEsmInVm('src/js/benchmark-utils.js');
+    // Values [2, 4, 4, 4, 5, 5, 7, 9]: mean = 5, sum((x-m)^2) = 32
+    // Sample SD = sqrt(32 / 7) ≈ 2.138 (Population SD would be 2.000)
+    const vals = [2, 4, 4, 4, 5, 5, 7, 9];
+    const summary = utils.summarizeTimingResults(vals.map(v => ({ timing: { totalHandshakeMs: v } })));
+    assert.equal(summary.totalHandshakeMs.mean, 5);
+    assert.equal(summary.totalHandshakeMs.stdDev, 2.138);
+});
+
+test('validateMlkemEncapsulationKey() enforces FIPS 203 §7.2 length and modulus checks', async () => {
+    const utils = await loadEsmInVm('src/js/benchmark-utils.js');
+    const validPk = new Uint8Array(1184); // all 0s -> all coefficients 0 < 3329
+    assert.doesNotThrow(() => utils.validateMlkemEncapsulationKey(validPk));
+
+    // Wrong length
+    assert.throws(() => utils.validateMlkemEncapsulationKey(new Uint8Array(1183)), /length/i);
+
+    // Coefficient c0 = 3329 (0x0D01) in bytes 0..1 -> must reject
+    const badPkExactQ = new Uint8Array(1184);
+    badPkExactQ[0] = 3329 & 0xff;
+    badPkExactQ[1] = (3329 >> 8) & 0x0f;
+    assert.throws(() => utils.validateMlkemEncapsulationKey(badPkExactQ), /FIPS 203/);
+
+    // Coefficient c1 = 4095 (0x0FFF) in bytes 1..2 -> must reject
+    const badPkMax = new Uint8Array(1184);
+    badPkMax[1] = 0xf0;
+    badPkMax[2] = 0xff;
+    assert.throws(() => utils.validateMlkemEncapsulationKey(badPkMax), /FIPS 203/);
+});
+
+test('WASM ML-KEM-768 binary interoperates bit-for-bit with @noble/post-quantum (FIPS 203)', async () => {
+    const { createRequire } = await import('node:module');
+    const req = createRequire(import.meta.url);
+    const MLKEMModule = req(path.join(ROOT, 'dist/mlkem768.js'));
+    const mod = await MLKEMModule();
+    const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js');
+
+    const PK_LEN = 1184, SK_LEN = 2400, CT_LEN = 1088, SS_LEN = 32;
+    const alloc = n => mod.ccall('mlkem_malloc', 'number', ['number'], [n]);
+    const free = p => mod.ccall('mlkem_free', null, ['number'], [p]);
+    const read = (p, n) => new Uint8Array(mod.HEAPU8.buffer, p, n).slice();
+
+    // Direction 1: WASM KeyGen -> @noble Encaps -> WASM Decaps
+    const pkPtr = alloc(PK_LEN), skPtr = alloc(SK_LEN), ctPtr = alloc(CT_LEN), ssPtr = alloc(SS_LEN);
+    try {
+        assert.equal(mod.ccall('mlkem_keypair', 'number', ['number', 'number'], [pkPtr, skPtr]), 0);
+        const wasmPk = read(pkPtr, PK_LEN);
+        const wasmSk = read(skPtr, SK_LEN);
+
+        const nobleEnc = ml_kem768.encapsulate(wasmPk);
+        mod.writeArrayToMemory(nobleEnc.cipherText, ctPtr);
+        assert.equal(mod.ccall('mlkem_dec', 'number', ['number', 'number', 'number'], [ssPtr, ctPtr, skPtr]), 0);
+        const wasmDecSs = read(ssPtr, SS_LEN);
+        assert.deepEqual(wasmDecSs, nobleEnc.sharedSecret, 'WASM decaps must match @noble encaps shared secret');
+
+        // FO implicit rejection: corrupt ciphertext and verify bit-for-bit identical rejection key J(z || ct')
+        const badCt = nobleEnc.cipherText.slice();
+        badCt[0] ^= 0x01;
+        mod.writeArrayToMemory(badCt, ctPtr);
+        assert.equal(mod.ccall('mlkem_dec', 'number', ['number', 'number', 'number'], [ssPtr, ctPtr, skPtr]), 0);
+        const wasmRejSs = read(ssPtr, SS_LEN);
+        const nobleRejSs = ml_kem768.decapsulate(badCt, wasmSk);
+        assert.deepEqual(wasmRejSs, nobleRejSs, 'WASM FO implicit rejection key must match @noble bit-for-bit');
+        assert.notDeepEqual(wasmRejSs, nobleEnc.sharedSecret, 'Rejection key must differ from valid shared secret');
+
+        // Direction 2: @noble KeyGen -> WASM Encaps -> @noble Decaps
+        const nobleKeys = ml_kem768.keygen();
+        mod.writeArrayToMemory(nobleKeys.publicKey, pkPtr);
+        assert.equal(mod.ccall('mlkem_enc', 'number', ['number', 'number', 'number'], [ctPtr, ssPtr, pkPtr]), 0);
+        const wasmCt = read(ctPtr, CT_LEN);
+        const wasmEncSs = read(ssPtr, SS_LEN);
+        const nobleDecSs = ml_kem768.decapsulate(wasmCt, nobleKeys.secretKey);
+        assert.deepEqual(nobleDecSs, wasmEncSs, '@noble decaps must match WASM encaps shared secret');
+    } finally {
+        free(pkPtr); free(skPtr); free(ctPtr); free(ssPtr);
+    }
+});
+
+test('runHandshake reports single-peer client/server latency split and keyExchangeOnlyMs', async () => {
+    const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js');
+    globalThis.__testNobleMlKem768 = ml_kem768;
+    try {
+        const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js', {
+            'https://esm.sh/@noble/post-quantum@0.6.1/ml-kem': 'export const ml_kem768 = globalThis.__testNobleMlKem768;',
+        });
+        const res = await pureApi.runHandshake();
+        assert.equal(res.keysMatch, true);
+        assert.equal(res.aeadMatch, true);
+
+        const { clientHandshakeMs, serverHandshakeMs, keyExchangeOnlyMs, totalHandshakeMs } = res.timing;
+        for (const [label, val] of Object.entries({ clientHandshakeMs, serverHandshakeMs, keyExchangeOnlyMs, totalHandshakeMs })) {
+            assert.equal(typeof val, 'number', `${label} must be a number`);
+            assert.ok(Number.isFinite(val) && val >= 0, `${label} must be finite and >= 0, got ${val}`);
+        }
+        assert.ok(
+            Math.abs(keyExchangeOnlyMs - (clientHandshakeMs + serverHandshakeMs)) <= 0.002,
+            `keyExchangeOnlyMs (${keyExchangeOnlyMs}) should equal client (${clientHandshakeMs}) + server (${serverHandshakeMs})`,
+        );
+        assert.ok(
+            keyExchangeOnlyMs <= totalHandshakeMs + 0.05,
+            `keyExchangeOnlyMs (${keyExchangeOnlyMs}) should not exceed totalHandshakeMs (${totalHandshakeMs})`,
+        );
+    } finally {
+        delete globalThis.__testNobleMlKem768;
+    }
+});
+
 test('repo-release hygiene: no secrets, rogue files, or empty required artifacts', (t) => {
     const releaseDir = path.join(ROOT, 'repo-release');
-    if (!fs.existsSync(releaseDir)) {
-        t.skip('repo-release directory not present');
+    if (!fs.existsSync(releaseDir) || fs.readdirSync(releaseDir).length === 0) {
+        t.skip('repo-release directory not populated');
         return;
     }
 

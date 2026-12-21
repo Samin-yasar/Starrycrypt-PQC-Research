@@ -33,6 +33,13 @@ int PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair_derand(uint8_t *pk,
     return 0;
 }
 
+static void secure_zeroize(void *ptr, size_t len) {
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
 /*************************************************
 * Name:        PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair
 *
@@ -44,14 +51,17 @@ int PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair_derand(uint8_t *pk,
 *              - uint8_t *sk: pointer to output private key
 *                (an already allocated array of KYBER_SECRETKEYBYTES bytes)
 *
-* Returns 0 (success)
+* Returns 0 (success) or -1 (RNG failure)
 **************************************************/
 int PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair(uint8_t *pk,
         uint8_t *sk) {
     uint8_t coins[2 * KYBER_SYMBYTES];
-    randombytes(coins, 2 * KYBER_SYMBYTES);
+    if (randombytes(coins, sizeof(coins)) != 0) {
+        secure_zeroize(coins, sizeof(coins));
+        return -1;
+    }
     PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair_derand(pk, sk, coins);
-    memset(coins, 0, sizeof(coins)); /* zeroize entropy before stack unwind */
+    secure_zeroize(coins, sizeof(coins)); /* volatile zeroize prevents -O3 DSE */
     return 0;
 }
 
@@ -112,9 +122,12 @@ int PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc(uint8_t *ct,
         uint8_t *ss,
         const uint8_t *pk) {
     uint8_t coins[KYBER_SYMBYTES];
-    randombytes(coins, KYBER_SYMBYTES);
+    if (randombytes(coins, sizeof(coins)) != 0) {
+        secure_zeroize(coins, sizeof(coins));
+        return -1;
+    }
     PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc_derand(ct, ss, pk, coins);
-    memset(coins, 0, sizeof(coins)); /* zeroize entropy before stack unwind */
+    secure_zeroize(coins, sizeof(coins)); /* volatile zeroize prevents -O3 DSE */
     return 0;
 }
 
