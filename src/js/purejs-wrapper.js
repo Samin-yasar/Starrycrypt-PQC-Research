@@ -1,8 +1,8 @@
 /**
  * ML-KEM-768 (FIPS 203) Pure JS Hybrid Wrapper
- * Uses @noble/post-quantum for pure JS ML-KEM.
+ * Uses vendored @noble/post-quantum@0.6.1 for pure JS ML-KEM.
  */
-import { ml_kem768 } from 'https://esm.sh/@noble/post-quantum@0.6.1/ml-kem';
+import { ml_kem768 } from '../assets/js/noble-ml-kem-0.6.1.js';
 import {
     detectWasmFeatures,
     measureTimerPrecision,

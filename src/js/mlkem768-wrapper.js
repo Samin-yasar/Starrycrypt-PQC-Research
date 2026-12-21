@@ -88,7 +88,9 @@ async function _doLoadModule(wasmUrl) {
 
 function _malloc(n) {
     if (!Module) throw new Error('WASM module not initialized');
-    return Module.ccall('mlkem_malloc', 'number', ['number'], [n]);
+    const ptr = Module.ccall('mlkem_malloc', 'number', ['number'], [n]);
+    if (!ptr) throw new Error(`WASM out of memory: mlkem_malloc(${n}) returned NULL`);
+    return ptr;
 }
 function _free(ptr) {
     if (!Module) throw new Error('WASM module not initialized');
@@ -110,9 +112,11 @@ function heapRead(ptr, len) {
 
 /** Generate ML-KEM-768 keypair. Returns {pk, sk, timeMs}. */
 export async function mlkemKeyGen() {
-    const pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
-    const skPtr = _malloc(MLKEM_SECRETKEYBYTES);
+    let pkPtr = 0;
+    let skPtr = 0;
     try {
+        pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
+        skPtr = _malloc(MLKEM_SECRETKEYBYTES);
         const t0 = performance.now();
         const ret = Module.ccall('mlkem_keypair', 'number', ['number', 'number'], [pkPtr, skPtr]);
         const t1 = performance.now();
@@ -121,19 +125,24 @@ export async function mlkemKeyGen() {
         const sk = heapRead(skPtr, MLKEM_SECRETKEYBYTES);
         return { pk, sk, timeMs: t1 - t0 };
     } finally {
-        _zeroize(skPtr, MLKEM_SECRETKEYBYTES); /* sk is secret — wipe before free */
-        _free(skPtr);
-        _free(pkPtr); /* pk is public — zeroization not required */
+        if (skPtr) {
+            _zeroize(skPtr, MLKEM_SECRETKEYBYTES); /* sk is secret — wipe before free */
+            _free(skPtr);
+        }
+        if (pkPtr) _free(pkPtr); /* pk is public — zeroization not required */
     }
 }
 
 /** Encapsulate to a public key. Returns {ct, ss, timeMs}. */
 export async function mlkemEncaps(pk) {
     validateMlkemEncapsulationKey(pk);
-    const ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
-    const ssPtr = _malloc(MLKEM_SSBYTES);
-    const pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
+    let ctPtr = 0;
+    let ssPtr = 0;
+    let pkPtr = 0;
     try {
+        ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
+        ssPtr = _malloc(MLKEM_SSBYTES);
+        pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
         heapWrite(pk, pkPtr, MLKEM_PUBLICKEYBYTES);
         const t0 = performance.now();
         const ret = Module.ccall('mlkem_enc', 'number', ['number', 'number', 'number'], [ctPtr, ssPtr, pkPtr]);
@@ -143,11 +152,11 @@ export async function mlkemEncaps(pk) {
         const ss = heapRead(ssPtr, MLKEM_SSBYTES);
         return { ct, ss, timeMs: t1 - t0 };
     } finally {
-        _zeroize(ssPtr, MLKEM_SSBYTES);
-        _zeroize(pkPtr, MLKEM_PUBLICKEYBYTES);
-        _free(ctPtr);
-        _free(ssPtr);
-        _free(pkPtr);
+        if (ssPtr) _zeroize(ssPtr, MLKEM_SSBYTES);
+        if (pkPtr) _zeroize(pkPtr, MLKEM_PUBLICKEYBYTES);
+        if (ctPtr) _free(ctPtr);
+        if (ssPtr) _free(ssPtr);
+        if (pkPtr) _free(pkPtr);
     }
 }
 
@@ -180,10 +189,13 @@ function _validateDecapsulationKeyOnHeap(skPtr) {
 export async function mlkemDecaps(ct, sk) {
     if (ct.length !== MLKEM_CIPHERTEXTBYTES) throw new Error('Bad ct length');
     if (sk.length !== MLKEM_SECRETKEYBYTES) throw new Error('Bad sk length');
-    const ssPtr = _malloc(MLKEM_SSBYTES);
-    const ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
-    const skPtr = _malloc(MLKEM_SECRETKEYBYTES);
+    let ssPtr = 0;
+    let ctPtr = 0;
+    let skPtr = 0;
     try {
+        ssPtr = _malloc(MLKEM_SSBYTES);
+        ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
+        skPtr = _malloc(MLKEM_SECRETKEYBYTES);
         heapWrite(ct, ctPtr, MLKEM_CIPHERTEXTBYTES);
         heapWrite(sk, skPtr, MLKEM_SECRETKEYBYTES);
         _validateDecapsulationKeyOnHeap(skPtr);
@@ -194,11 +206,11 @@ export async function mlkemDecaps(ct, sk) {
         const ss = heapRead(ssPtr, MLKEM_SSBYTES);
         return { ss, timeMs: t1 - t0 };
     } finally {
-        _zeroize(ssPtr, MLKEM_SSBYTES);
-        _zeroize(skPtr, MLKEM_SECRETKEYBYTES);
-        _free(ssPtr);
-        _free(ctPtr);
-        _free(skPtr);
+        if (ssPtr) _zeroize(ssPtr, MLKEM_SSBYTES);
+        if (skPtr) _zeroize(skPtr, MLKEM_SECRETKEYBYTES);
+        if (ssPtr) _free(ssPtr);
+        if (ctPtr) _free(ctPtr);
+        if (skPtr) _free(skPtr);
     }
 }
 
@@ -544,15 +556,17 @@ export async function runHandshake() {
 
     try {
         /* --- Client (Alice): ML-KEM KeyGen --- */
-        const tMalloc0 = performance.now();
-        let alicePkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
-        let aliceSkPtr = _malloc(MLKEM_SECRETKEYBYTES);
-        const keyGenMalloc = performance.now() - tMalloc0;
-        mallocMs += keyGenMalloc;
-        clientHandshakeMs += keyGenMalloc;
-
+        let alicePkPtr = 0;
+        let aliceSkPtr = 0;
         let alicePk;
         try {
+            const tMalloc0 = performance.now();
+            alicePkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
+            aliceSkPtr = _malloc(MLKEM_SECRETKEYBYTES);
+            const keyGenMalloc = performance.now() - tMalloc0;
+            mallocMs += keyGenMalloc;
+            clientHandshakeMs += keyGenMalloc;
+
             const tKeyGen0 = performance.now();
             const retKeyGen = Module.ccall('mlkem_keypair', 'number', ['number', 'number'], [alicePkPtr, aliceSkPtr]);
             if (retKeyGen !== 0) throw new Error('mlkem_keypair failed: ' + retKeyGen);
@@ -587,18 +601,21 @@ export async function runHandshake() {
         x25519KeyGenMs += aliceXKeyGen + bobXKeyGen;
 
         /* --- Server (Bob): ML-KEM Encapsulation --- */
-        const tMalloc1 = performance.now();
-        validateMlkemEncapsulationKey(alicePk);
-        let ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
-        let ssEncPtr = _malloc(MLKEM_SSBYTES);
-        let pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
-        heapWrite(alicePk, pkPtr, MLKEM_PUBLICKEYBYTES);
-        const encapsMalloc = performance.now() - tMalloc1;
-        mallocMs += encapsMalloc;
-        serverHandshakeMs += encapsMalloc;
-
+        let ctPtr = 0;
+        let ssEncPtr = 0;
+        let pkPtr = 0;
         let ct;
         try {
+            const tMalloc1 = performance.now();
+            validateMlkemEncapsulationKey(alicePk);
+            ctPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
+            ssEncPtr = _malloc(MLKEM_SSBYTES);
+            pkPtr = _malloc(MLKEM_PUBLICKEYBYTES);
+            heapWrite(alicePk, pkPtr, MLKEM_PUBLICKEYBYTES);
+            const encapsMalloc = performance.now() - tMalloc1;
+            mallocMs += encapsMalloc;
+            serverHandshakeMs += encapsMalloc;
+
             const tEncaps0 = performance.now();
             const retEnc = Module.ccall('mlkem_enc', 'number', ['number', 'number', 'number'], [ctPtr, ssEncPtr, pkPtr]);
             if (retEnc !== 0) throw new Error('mlkem_enc failed: ' + retEnc);
@@ -624,18 +641,21 @@ export async function runHandshake() {
         }
 
         /* --- Client (Alice): ML-KEM Decapsulation --- */
-        const tMalloc2 = performance.now();
-        let ssDecPtr = _malloc(MLKEM_SSBYTES);
-        let ctDecPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
-        let skDecPtr = _malloc(MLKEM_SECRETKEYBYTES);
-        heapWrite(ct, ctDecPtr, MLKEM_CIPHERTEXTBYTES);
-        heapWrite(aliceSk, skDecPtr, MLKEM_SECRETKEYBYTES);
-        _validateDecapsulationKeyOnHeap(skDecPtr);
-        const decapsMalloc = performance.now() - tMalloc2;
-        mallocMs += decapsMalloc;
-        clientHandshakeMs += decapsMalloc;
-
+        let ssDecPtr = 0;
+        let ctDecPtr = 0;
+        let skDecPtr = 0;
         try {
+            const tMalloc2 = performance.now();
+            ssDecPtr = _malloc(MLKEM_SSBYTES);
+            ctDecPtr = _malloc(MLKEM_CIPHERTEXTBYTES);
+            skDecPtr = _malloc(MLKEM_SECRETKEYBYTES);
+            heapWrite(ct, ctDecPtr, MLKEM_CIPHERTEXTBYTES);
+            heapWrite(aliceSk, skDecPtr, MLKEM_SECRETKEYBYTES);
+            _validateDecapsulationKeyOnHeap(skDecPtr);
+            const decapsMalloc = performance.now() - tMalloc2;
+            mallocMs += decapsMalloc;
+            clientHandshakeMs += decapsMalloc;
+
             const tDecaps0 = performance.now();
             const retDec = Module.ccall('mlkem_dec', 'number', ['number', 'number', 'number'], [ssDecPtr, ctDecPtr, skDecPtr]);
             if (retDec !== 0) throw new Error('mlkem_dec failed: ' + retDec);

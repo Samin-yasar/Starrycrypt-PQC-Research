@@ -37,6 +37,7 @@ async function loadEsmInVm(relPath, stubs = {}) {
 test('All JS modules parse cleanly as ES modules', async () => {
     const files = [
         'src/js/benchmark-utils.js',
+        'src/assets/js/noble-ml-kem-0.6.1.js',
         'src/js/mlkem768-wrapper.js',
         'src/js/purejs-wrapper.js',
         'src/js/telemetry.js',
@@ -50,9 +51,7 @@ test('All JS modules parse cleanly as ES modules', async () => {
 
 test('mlkem768-wrapper and purejs-wrapper export matching public API', async () => {
     const wasmApi = await loadEsmInVm('src/js/mlkem768-wrapper.js');
-    const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js', {
-        'https://esm.sh/@noble/post-quantum@0.6.1/ml-kem': 'export const ml_kem768 = {};',
-    });
+    const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js');
 
     const sharedExports = [
         'loadModule',
@@ -227,9 +226,7 @@ test('runHandshake refuses to report a hybrid result without X25519 support', as
 
     try {
         const wasmApi = await loadEsmInVm('src/js/mlkem768-wrapper.js');
-        const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js', {
-            'https://esm.sh/@noble/post-quantum@0.6.1/ml-kem': 'export const ml_kem768 = {};',
-        });
+        const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js');
         await assert.rejects(wasmApi.runHandshake(), /X25519 is not supported/);
         await assert.rejects(pureApi.runHandshake(), /X25519 is not supported/);
     } finally {
@@ -241,26 +238,24 @@ test('runHandshake refuses to report a hybrid result without X25519 support', as
     }
 });
 
-test('constant-time figure and paper identify the plotted values as synthetic', () => {
-    const generator = fs.readFileSync(path.join(ROOT, 'analysis/generate_figures.py'), 'utf8');
+test('paper omits synthetic constant-time figure and does not claim observed TVLA results', () => {
     const paper = fs.readFileSync(path.join(ROOT, 'paper/main.tex'), 'utf8');
 
-    assert.match(generator, /SIMULATED — NOT MEASURED/);
-    assert.match(paper, /seeded synthetic illustration only; it is not measured data/i);
-    assert.match(paper, /diamond markers are group means/i);
+    assert.doesNotMatch(paper, /fig1_ct_ttest/);
     assert.doesNotMatch(paper, /Across \$K=10.*observed/i);
     assert.doesNotMatch(paper, /\bSupabase\b/i);
+    assert.match(paper, /\\text\{HMAC-SHA-256\}\(0\^\{32\}, \\text\{IKM\}\)/);
 });
 
 test('paper has one canonical source folder with current generated figures', () => {
     const paperDir = path.join(ROOT, 'paper');
     assert.ok(!fs.existsSync(path.join(ROOT, 'submission')), 'Duplicate submission directory must be removed');
+    assert.ok(!fs.existsSync(path.join(paperDir, 'fig1_ct_ttest.pdf')), 'Synthetic fig1_ct_ttest.pdf must be removed from paper/');
     for (const relPath of [
         'README.md',
         'main.tex',
         'main.pdf',
         'references.bib',
-        'fig1_ct_ttest.pdf',
         'fig2_boxplot_wasm_vs_js.pdf',
         'fig3_timing_breakdown.pdf',
         'fig5_wasm_capabilities.pdf',
@@ -270,9 +265,9 @@ test('paper has one canonical source folder with current generated figures', () 
         assert.ok(fs.existsSync(path.join(paperDir, relPath)), `Missing canonical paper file: ${relPath}`);
     }
 
-    const generatedFigure = fs.readFileSync(path.join(ROOT, 'analysis/figures/fig1_ct_ttest.pdf'));
-    const paperFigure = fs.readFileSync(path.join(paperDir, 'fig1_ct_ttest.pdf'));
-    assert.ok(generatedFigure.equals(paperFigure), 'Paper figure must match the generated synthetic illustration');
+    const generatedFigure = fs.readFileSync(path.join(ROOT, 'analysis/figures/fig2_boxplot_wasm_vs_js.pdf'));
+    const paperFigure = fs.readFileSync(path.join(paperDir, 'fig2_boxplot_wasm_vs_js.pdf'));
+    assert.ok(generatedFigure.equals(paperFigure), 'Paper figure must match the generated boxplot figure');
 });
 
 test('tCritical() linearly interpolates intermediate degrees of freedom', async () => {
@@ -366,31 +361,75 @@ test('WASM ML-KEM-768 binary interoperates bit-for-bit with @noble/post-quantum 
 });
 
 test('runHandshake reports single-peer client/server latency split and keyExchangeOnlyMs', async () => {
-    const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js');
-    globalThis.__testNobleMlKem768 = ml_kem768;
-    try {
-        const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js', {
-            'https://esm.sh/@noble/post-quantum@0.6.1/ml-kem': 'export const ml_kem768 = globalThis.__testNobleMlKem768;',
-        });
-        const res = await pureApi.runHandshake();
-        assert.equal(res.keysMatch, true);
-        assert.equal(res.aeadMatch, true);
+    const pureApi = await loadEsmInVm('src/js/purejs-wrapper.js');
+    const res = await pureApi.runHandshake();
+    assert.equal(res.keysMatch, true);
+    assert.equal(res.aeadMatch, true);
 
-        const { clientHandshakeMs, serverHandshakeMs, keyExchangeOnlyMs, totalHandshakeMs } = res.timing;
-        for (const [label, val] of Object.entries({ clientHandshakeMs, serverHandshakeMs, keyExchangeOnlyMs, totalHandshakeMs })) {
-            assert.equal(typeof val, 'number', `${label} must be a number`);
-            assert.ok(Number.isFinite(val) && val >= 0, `${label} must be finite and >= 0, got ${val}`);
-        }
-        assert.ok(
-            Math.abs(keyExchangeOnlyMs - (clientHandshakeMs + serverHandshakeMs)) <= 0.002,
-            `keyExchangeOnlyMs (${keyExchangeOnlyMs}) should equal client (${clientHandshakeMs}) + server (${serverHandshakeMs})`,
-        );
-        assert.ok(
-            keyExchangeOnlyMs <= totalHandshakeMs + 0.05,
-            `keyExchangeOnlyMs (${keyExchangeOnlyMs}) should not exceed totalHandshakeMs (${totalHandshakeMs})`,
-        );
+    const { clientHandshakeMs, serverHandshakeMs, keyExchangeOnlyMs, totalHandshakeMs } = res.timing;
+    for (const [label, val] of Object.entries({ clientHandshakeMs, serverHandshakeMs, keyExchangeOnlyMs, totalHandshakeMs })) {
+        assert.equal(typeof val, 'number', `${label} must be a number`);
+        assert.ok(Number.isFinite(val) && val >= 0, `${label} must be finite and >= 0, got ${val}`);
+    }
+    assert.ok(
+        Math.abs(keyExchangeOnlyMs - (clientHandshakeMs + serverHandshakeMs)) <= 0.002,
+        `keyExchangeOnlyMs (${keyExchangeOnlyMs}) should equal client (${clientHandshakeMs}) + server (${serverHandshakeMs})`,
+    );
+    assert.ok(
+        keyExchangeOnlyMs <= totalHandshakeMs + 0.05,
+        `keyExchangeOnlyMs (${keyExchangeOnlyMs}) should not exceed totalHandshakeMs (${totalHandshakeMs})`,
+    );
+});
+
+test('WASM wrapper throws on mlkem_malloc NULL (OOM) and frees prior allocations', async () => {
+    const wasmApi = await loadEsmInVm('src/js/mlkem768-wrapper.js');
+    const freed = [];
+    let allocCalls = 0;
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+        MLKEMModule: () => ({
+            HEAPU8: new Uint8Array(64),
+            ccall(fn, _ret, _types, args) {
+                if (fn === 'mlkem_malloc') {
+                    allocCalls++;
+                    return allocCalls === 1 ? 1024 : 0; // second malloc fails with NULL
+                }
+                if (fn === 'mlkem_free') {
+                    freed.push(args[0]);
+                }
+                return 0;
+            },
+            writeArrayToMemory() {
+                throw new Error('Must not write to WASM memory after OOM');
+            },
+        }),
+    };
+    try {
+        wasmApi.resetModule();
+        // Restore mock factory after resetModule() clears window.MLKEMModule
+        globalThis.window.MLKEMModule = () => ({
+            HEAPU8: new Uint8Array(64),
+            ccall(fn, _ret, _types, args) {
+                if (fn === 'mlkem_malloc') {
+                    allocCalls++;
+                    return allocCalls === 1 ? 1024 : 0;
+                }
+                if (fn === 'mlkem_free') {
+                    freed.push(args[0]);
+                }
+                return 0;
+            },
+            writeArrayToMemory() {
+                throw new Error('Must not write to WASM memory after OOM');
+            },
+        });
+        await wasmApi.loadModule();
+        await assert.rejects(wasmApi.mlkemKeyGen(), /WASM out of memory: mlkem_malloc\(2400\) returned NULL/);
+        assert.deepEqual(freed, [1024], 'First allocation must be freed when second allocation fails');
     } finally {
-        delete globalThis.__testNobleMlKem768;
+        wasmApi.resetModule();
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
     }
 });
 

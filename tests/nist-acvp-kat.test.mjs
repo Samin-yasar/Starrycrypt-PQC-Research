@@ -61,6 +61,33 @@ test('NIST ACVP FIPS 203 ML-KEM-768 encapsulation & decapsulation KAT vectors (@
     }
 });
 
+test('NIST ACVP FIPS 203 ML-KEM-768 KAT vectors (vendored browser bundle)', async () => {
+    const absPath = path.join(ROOT, 'src/assets/js/noble-ml-kem-0.6.1.js');
+    const code = fs.readFileSync(absPath, 'utf8');
+    const mod = new vm.SourceTextModule(code, { identifier: absPath });
+    await mod.link(() => { throw new Error('Vendored bundle must be self-contained with zero imports'); });
+    await mod.evaluate();
+    const { ml_kem768 } = mod.namespace;
+
+    for (const tc of VECTORS.keyGen) {
+        const seed = new Uint8Array(64);
+        seed.set(hexToBytes(tc.d), 0);
+        seed.set(hexToBytes(tc.z), 32);
+        const { publicKey, secretKey } = ml_kem768.keygen(seed);
+        assert.equal(bytesToHex(publicKey), tc.ek, `Vendored ACVP keyGen tcId=${tc.tcId}: ek mismatch`);
+        assert.equal(bytesToHex(secretKey), tc.dk, `Vendored ACVP keyGen tcId=${tc.tcId}: dk mismatch`);
+    }
+    for (const tc of VECTORS.encapsulation) {
+        const { cipherText, sharedSecret } = ml_kem768.encapsulate(hexToBytes(tc.ek), hexToBytes(tc.m));
+        assert.equal(bytesToHex(cipherText), tc.c, `Vendored ACVP encap tcId=${tc.tcId}: c mismatch`);
+        assert.equal(bytesToHex(sharedSecret), tc.k, `Vendored ACVP encap tcId=${tc.tcId}: k mismatch`);
+    }
+    for (const tc of VECTORS.decapsulation) {
+        const sharedSecret = ml_kem768.decapsulate(hexToBytes(tc.c), hexToBytes(tc.dk));
+        assert.equal(bytesToHex(sharedSecret), tc.k, `Vendored ACVP decap tcId=${tc.tcId}: k mismatch`);
+    }
+});
+
 test('NIST ACVP FIPS 203 ML-KEM-768 decapsulation KAT vectors (compiled WASM binary)', async () => {
     const req = createRequire(import.meta.url);
     const MLKEMModule = req(path.join(ROOT, 'dist/mlkem768.js'));

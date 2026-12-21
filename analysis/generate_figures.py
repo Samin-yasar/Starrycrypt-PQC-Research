@@ -7,9 +7,13 @@ All figures are styled for IEEE conference B&W compatibility
 with hatching, proper axis limits, and no redundant titles.
 """
 
-import os
-import sys
+from __future__ import annotations
+
+import argparse
 import glob
+import os
+import re
+import sys
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -65,19 +69,32 @@ def get_ci_error(sub):
     target_col = 'total_handshake_mean' if 'total_handshake_mean' in sub.columns else sub.columns[0]
     return ci95(sub[target_col].dropna())
 
-def find_data_file():
-    # Prefer v3 CSV if present
-    pattern_v3 = os.path.join(os.path.dirname(__file__), '..', 'performance_data', 'starrycrypt_telemetry_v3_*.csv')
-    files_v3 = sorted(glob.glob(pattern_v3))
-    if files_v3:
-        return files_v3[-1]
+DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
-    # Fall back to v2 pattern
+
+def _file_rank(path: str) -> tuple[str, int, int, str]:
+    name = os.path.basename(path).lower()
+    m = DATE_RE.search(name)
+    date_key = m.group(1) if m else "0000-00-00"
+    is_v3 = 1 if "v3" in name else 0
+    is_clean = 1 if "clean" in name else 0
+    return (date_key, is_v3, is_clean, name)
+
+
+def find_data_file(explicit_path: str | None = None) -> str:
+    if explicit_path:
+        if not os.path.isfile(explicit_path):
+            print(f"ERROR: Telemetry CSV not found: {explicit_path}", file=sys.stderr)
+            sys.exit(1)
+        return explicit_path
+
     pattern = os.path.join(os.path.dirname(__file__), '..', 'performance_data', 'starrycrypt_telemetry_*.csv')
-    files = sorted(glob.glob(pattern))
+    files = glob.glob(pattern)
     if not files:
-        print('ERROR: No telemetry CSV found')
+        print('ERROR: No telemetry CSV found in performance_data/', file=sys.stderr)
         sys.exit(1)
+    # Pick the latest YYYY-MM-DD date; within the same date prefer v3 and clean exports
+    files.sort(key=_file_rank)
     return files[-1]
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -295,20 +312,69 @@ def fig9_detailed_phases(df):
     save(fig, 'fig9_detailed_phases')
 
 def main():
-    data_file = find_data_file()
+    parser = argparse.ArgumentParser(description="Generate IEEE publication figures from telemetry CSV.")
+    parser.add_argument('--file', help='Explicit path to telemetry CSV.')
+    parser.add_argument('--since', help='Filter rows to created_at >= TIMESTAMP (ISO-8601 UTC).')
+    parser.add_argument('--mode', default='warm', choices=['warm', 'cold', 'sustained', 'all'], help='Benchmark mode filter (default: warm).')
+    args = parser.parse_args()
+
+    data_file = find_data_file(args.file)
     print(f"Loading telemetry file: {data_file}")
-    df = pd.read_csv(data_file)
-    
-    # Filter to warm benchmark mode if mode column is present
-    if 'benchmark_mode' in df.columns:
-        df = df[df['benchmark_mode'] == 'warm'].copy()
-        
+    try:
+        df = pd.read_csv(data_file)
+    except Exception as e:
+        print(f"ERROR: Failed to read CSV '{data_file}': {e}", file=sys.stderr)
+        sys.exit(1)
+
+    required = {'implementation', 'total_handshake_mean'}
+    missing = sorted(required - set(df.columns))
+    if missing:
+        print(f"ERROR: Missing required column(s) in '{data_file}': {', '.join(missing)}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.since:
+        if 'created_at' not in df.columns:
+            print("ERROR: --since requires a 'created_at' column in the CSV.", file=sys.stderr)
+            sys.exit(1)
+        ts = pd.to_datetime(df['created_at'], utc=True, errors='coerce')
+        cutoff = pd.to_datetime(args.since, utc=True, errors='coerce')
+        if pd.isna(cutoff):
+            print(f"ERROR: Invalid --since timestamp: {args.since}", file=sys.stderr)
+            sys.exit(1)
+        df = df[ts >= cutoff].copy()
+
+    # Filter to requested benchmark mode if mode column is present
+    if args.mode != 'all' and 'benchmark_mode' in df.columns:
+        df = df[df['benchmark_mode'] == args.mode].copy()
+
     # Exclude Chrome 87 outlier per manuscript policy
-    is_c87 = (df['browser_name'] == 'Chrome') & (df['browser_version'].astype(str).str.startswith('87')) & (df['os_name'] == 'macOS')
-    df = df[~is_c87].copy()
-    
+    if {'browser_name', 'browser_version', 'os_name'}.issubset(df.columns):
+        is_c87 = (
+            (df['browser_name'] == 'Chrome')
+            & df['browser_version'].astype(str).str.startswith('87')
+            & (df['os_name'] == 'macOS')
+        )
+        df = df[~is_c87].copy()
+
+    df['total_handshake_mean'] = pd.to_numeric(df['total_handshake_mean'], errors='coerce')
+    bad_rows = int(df['total_handshake_mean'].isna().sum())
+    if bad_rows:
+        print(f"WARNING: Dropping {bad_rows} row(s) with non-numeric/missing total_handshake_mean.", file=sys.stderr)
+        df = df.dropna(subset=['total_handshake_mean']).copy()
+
+    if len(df) == 0:
+        print("ERROR: No valid telemetry rows remaining after filtering.", file=sys.stderr)
+        sys.exit(1)
+
+    if 'aead_match' in df.columns:
+        norm = df['aead_match'].astype(str).str.lower()
+        n_false = int(norm.isin(('false', 'f', '0')).sum())
+        n_null = int(df['aead_match'].isna().sum())
+        if n_false or n_null:
+            print(f"WARNING: AEAD check summary — false={n_false}, null={n_null} (total={len(df)}).", file=sys.stderr)
+
     def get_tier(row):
-        mips = row.get('baseline_mips', 0)
+        mips = pd.to_numeric(row.get('baseline_mips', np.nan), errors='coerce')
         if pd.isna(mips) or mips < 150: return 'Budget'
         if mips < 400: return 'Mid-Range'
         return 'Flagship'
