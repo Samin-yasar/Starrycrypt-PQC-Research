@@ -1,232 +1,162 @@
+# StarryCrypt-PQC
+
+Open-source hybrid **FIPS 203 ML-KEM-768 + X25519** implementation, 12-phase browser benchmarking harness, verification tests, telemetry dataset, and LaTeX manuscript for the study:
+
+> **StarryCrypt-PQC: Decomposed Performance Analysis of ML-KEM-768 in Browser Runtimes — Methodology, Pitfalls, and Empirical Findings with FIPS 203 Conformance Verification**
+
+> **Disclaimer:** This is **research code** for evaluation and benchmarking. It is **not intended for production deployment** without independent security review, TVLA-grade side-channel testing, and protocol-level integration.
+
+---
+
+## Quick Start
+
+```bash
 git clone https://github.com/Samin-yasar/starrycrypt-pqc.git
-# StarryCrypt-PQC — Release Artifacts (Clean)
+cd starrycrypt-pqc
+```
 
-This directory contains the curated research artifact for the StarryCrypt-PQC study: a minimal, well-documented set of source, analysis, and publication materials needed to reproduce the paper and verify results.
+### 1. Run automated validity & NIST ACVP FIPS 203 KAT tests
 
-Keep this folder under version control. Large generated build artifacts and experimental dashboards have been removed to keep the release focused on source, data, and documentation.
+```bash
+npm install
+npm test
+```
 
-Highlights
-- Research code: `src/`, `analysis/`, `scripts/`
-- Paper source and figures: `paper/`
-- Documentation: `docs/`, `CHANGELOG.md`, `CONTRIBUTING.md`
-- Data: `performance_data/` (canonical telemetry CSV)
-
-Repository layout (essential)
-
-- `src/` — source code for the implementation and JS wrapper
-- `analysis/` — Python analysis scripts and figure generation
-- `paper/` — LaTeX source, figures, and bibliography
-- `docs/` — reference docs (API, architecture, security)
-- `scripts/` — helper scripts for verification and exploration
-- `performance_data/` — canonical telemetry dataset used in paper
-- `verification_report.md` — formal data integrity report
-- `CHANGELOG.md`, `CONTRIBUTING.md`, `LICENSE`, `Makefile`
-
-Quick reproduction
-
-1. Create a Python virtualenv and install analysis deps:
+### 2. Reproduce statistical analysis & figures (v3)
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r ../requirements.txt
+pip install -r requirements.txt
+
+python3 analysis/statistical_tests.py
+python3 analysis/generate_figures.py
 ```
 
-2. Reproduce figures from the committed dataset:
+Both scripts automatically select the latest dated `v3` / `clean` CSV in `performance_data/` (`starrycrypt_telemetry_2026-12-21-v3-clean.csv`). You can override with `--file`, `--since`, and `--mode` (`warm`, `cold`, `sustained`, or `all`).
+
+### 3. Rebuild WebAssembly artifacts (optional, requires Emscripten)
 
 ```bash
-cd analysis
-python3 generate_figures.py
+make clean && make all
 ```
 
-3. Build WASM artifacts (optional, requires Emscripten):
+The committed `dist/mlkem768.wasm` binary is compiled **without** `-msimd128`. SHA-256 of the evaluated v3 binary:
 
-```bash
-make all
+```text
+473ead97273ea765359a2fbfb7848217a6305311859968a38de67708dc024880  dist/mlkem768.wasm
 ```
-
-Notes
-- Committed build artifacts (previously under `dist/`) were intentionally removed from this directory to keep the release lean. Use `make all` to rebuild locally.
-- The removed preview dashboards and benchmark HTML files are archived in the project history; see the git tags for older snapshots.
-
-Citation
-Please cite the paper when using the dataset or analysis: see `paper/references.bib` and `CHANGELOG.md`.
-
-License
-This release is licensed under the Apache 2.0 License (see `LICENSE`).
 
 ---
 
-## Performance Results
+## Repository Layout
 
-### Aggregate Comparison
-
-| Implementation | Mean Latency | Median Latency | Sessions |
-|---|---|---|---|
-| WASM (Chrome 87 excluded) | 2.34 ms | 1.28 ms | n = 239 |
-| Pure JavaScript | 8.07 ms | 4.37 ms | n = 223 |
-| **Observed speedup** | **3.45x** | **3.41x** | — |
-
-### WASM Per-Phase Breakdown
-
-| Operation | Mean | Description |
-|---|---|---|
-| KeyGen | 0.16 ms | IND-CPA key generation + FO transform |
-| Encaps | 0.18 ms | IND-CPA encryption + key derivation |
-| Decaps | 0.19 ms | IND-CPA decryption + implicit rejection |
-
-### Browser Engine Comparison (WASM)
-
-| Engine | Browsers | Mean Latency | Median Latency |
-|---|---|---|---|
-| Blink | Chrome, Edge, Brave | ~2.1 ms | ~1.1 ms |
-| WebKit | Safari (desktop + iOS) | ~2.6 ms | ~1.3 ms |
-| Gecko | Firefox | ~3.4 ms | ~1.8 ms |
+| Path | Description |
+| --- | --- |
+| `src/wasm/` | PQClean-derived ML-KEM-768 C sources with FIPS 203 §7.2/§7.3 checks, RNG error handling, and `volatile` zeroization |
+| `src/js/` | Shared benchmark utilities, WASM wrapper, pure-JS (`@noble/post-quantum`) wrapper, and telemetry client |
+| `dist/` | Compiled `mlkem768.js` and `mlkem768.wasm` artifacts |
+| `run/` | Browser benchmark runners (`index.html` for WASM, `pure-js.html` for Pure JS) |
+| `analysis/` | Python statistical testing, data fetching, and IEEE figure generation scripts |
+| `performance_data/` | Telemetry CSV datasets (canonical v3 clean export + historical v2 snapshot) |
+| `paper/` | Canonical LaTeX source (`main.tex`), bibliography (`references.bib`), figures, and compiled `main.pdf` |
+| `tests/` | ES module validity, wrapper parity, timer/stat invariants, and official NIST ACVP FIPS 203 KAT tests |
+| `docs/` | `API_REFERENCE.md`, `ARCHITECTURE.md`, and `RESEARCH_STANDARDS.md` |
+| `verification_report.md` | Historical v2 data integrity audit |
 
 ---
 
-## FIPS 203 Compliance
+## Key Results (v3 Controlled BrowserStack Cohort)
 
-This implementation correctly applies all NIST-mandated modifications from Kyber Round 3 to the FIPS 203 final standard:
+From `performance_data/starrycrypt_telemetry_2026-12-21-v3-clean.csv` (**N = 193** sessions across 15 OS/browser/device targets; **193/193** passing `aead_match = true`; **100/100** WASM sessions passing the runtime SIMD throughput probe):
 
-| Requirement | Status | Detail |
-|---|---|---|
-| Hash domain separation | Compliant | `0x06` suffix for SHA-3; `0x1F` for SHAKE |
-| Dimension parameter concatenation | Compliant | 33-byte hash input (`seed \|\| k`) in `indcpa_keypair_derand` |
-| Fujisaki-Okamoto transform | Compliant | Correct implicit rejection via `rkprf` + `cmov` |
-| Constant-time comparison | Compliant | `verify.c` uses branchless XOR-accumulate |
-| Entropy zeroization | Compliant | `memset(coins, 0, ...)` before stack unwind in both `keypair` and `enc` |
+### Warm-State Primary Metric: Decomposed Crypto Core (ML-KEM-768)
+
+| Operation | WASM Mean (ms) | Pure JS Mean (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| `mlkemKeyGenMs` | 0.0649 | 0.5864 | 9.04× |
+| `mlkemEncapsMs` | 0.0719 | 0.6951 | 9.67× |
+| `mlkemDecapsMs` | 0.0763 | 0.8532 | 11.18× |
+| **Crypto Core Total** | **0.2131** | **2.1347** | **10.02×** |
+
+### Warm-State Secondary Deployment Metric: End-to-End Handshake
+
+| Implementation | Sessions (`n`) | Mean (ms) | Median (ms) | Std Dev (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| WASM (PQClean hardened) | 58 | 0.8823 | 0.6320 | 0.6095 |
+| Pure JS (`@noble/post-quantum` 0.6.1) | 47 | 2.8509 | 2.2090 | 1.5558 |
+
+- The 10 in-handshake sub-phases account for **96.5%** (WASM) and **99.0%** (Pure JS) of total warm handshake latency.
+- Single-peer TLS 1.3-style KEX splits: **0.4487 ms** client / **0.3372 ms** server (WASM) vs. **1.7914 ms** / **0.9626 ms** (Pure JS).
+- Welch's *t*-test: `t = -8.1810, p = 3.26e-11`; Mann–Whitney *U*: `U = 199.0, p = 6.48e-14`.
+- **Cold-start mode** (reported separately): WASM instantiation averages **241.99 ms** (`n = 42`), followed by a **4.74 ms** first-call handshake vs. **30.08 ms** for cold Pure JS (`n = 46`).
+
+*(Historical v2 data, `starrycrypt_telemetry_2026-05-05.csv`, `N = 462`, is retained for auditability and referenced in the paper strictly as historical context / Bangladesh regional field case study.)*
 
 ---
 
-## Hybrid Key Exchange
+## FIPS 203 & Hybrid Key Exchange Summary
 
-The hybrid key exchange combines ML-KEM-768 and X25519 shared secrets following the concatenation order specified in [draft-ietf-tls-ecdhe-mlkem-04 §4.3](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem-04/):
+- **Hash domain separation:** FIPS 202 suffixes (`0x06` for SHA-3, `0x1F` for SHAKE).
+- **Dimension parameter concatenation:** 33-byte hash input (`seed || k`) in key generation.
+- **Input validation (§7.2 & §7.3):** Both `src/wasm/benchmark_api.c` and `src/js/mlkem768-wrapper.js` enforce encapsulation-key modulus checks (`coeff < 3329`) and constant-time decapsulation-key hash checks (`SHA3-256(dk[1152..2335]) == dk[2336..2367]`).
+- **RNG & zeroization hardening:** `src/wasm/kem.c` checks `randombytes()` return codes and uses a `volatile`-backed `secure_zeroize()` helper on stack entropy buffers.
+- **Hybrid combiner (`draft-ietf-tls-ecdhe-mlkem-04 §4.3`):**
 
-```
-SS_combined = HKDF-SHA-256(
+```text
+SS_final = HKDF-SHA-256(
     IKM  = SS_mlkem || SS_x25519,   // ML-KEM first, per draft §4.3
-    salt = "" (empty),              // RFC 5869 §3.2: empty salt OK when IKM is uniform
-    info = "Starrycrypt-PQC v1 | X25519MLKEM768 | AES-256-GCM",
+    salt = "" (empty),              // RFC 5869 §3.1
+    info = ctx,                     // MUST be globally unique per application
     L    = 32 bytes
 )
 ```
 
-The combined secret is then used directly as an AES-256-GCM session key. The X25519 component is computed entirely inside the browser's Web Crypto API (`SubtleCrypto`); the X25519 private scalar is never exposed to JavaScript.
-
-An all-zero X25519 shared secret (indicative of a small-order-point attack) is detected and rejected with an error, per RFC 8446 §4.2.8.
-
----
-
-## Security Considerations
-
-### Scope
-
-This is **research code** produced for benchmarking and evaluation. It is **not intended for production deployment** without additional security review.
-
-### Browser-Environment Constraints
-
-| Constraint | Impact |
-|---|---|
-| Degraded timer resolution (100 µs – 1 ms) | Constant-time screening is limited to detecting gross leakage only |
-| Non-deterministic GC pauses | Introduces tail-latency noise; mitigated by warm-up and outlier exclusion |
-| JIT compilation variability | WASM offers more predictable execution than pure JS |
-| Background-tab throttling | Sessions with `tabVisible = false` should be discarded from analysis |
-
-### Memory Zeroization
-
-WASM buffers holding secret key material and shared secrets are explicitly cleared via `mlkem_zeroize()` (a `volatile memset`) before `mlkem_free()`. JavaScript `Uint8Array` buffers holding secrets are `.fill(0)`-ed after use. Note that JIT optimization or garbage collection may retain copies beyond explicit zeroization in the JS layer.
-
-### Constant-Time Properties
-
-Core ML-KEM operations (NTT, Barrett reduction, FO transform) use constant-time algorithms with no secret-dependent branches. The `verify.c` module provides constant-time comparison (`verify`) and conditional copy (`cmov`, `cmov_int16`).
-
-The JavaScript wrapper layer (type marshalling, `Uint8Array` operations, Web Crypto calls) does **not** carry constant-time guarantees.
-
-For the full security policy and production deployment checklist, see [`docs/SECURITY.md`](docs/SECURITY.md).
+- **X25519 validation:** All-zero shared secrets are rejected per RFC 8446 §4.2.8.
+- **Production note:** Upstream PQClean `ml-kem-768/clean` is winding down active maintenance; for production WASM deployments, evaluate [`mlkem-native`](https://github.com/pq-code-package/mlkem-native).
 
 ---
 
-## Browser Compatibility
+## Security Constraints in Browser Runtimes
 
-| Browser | Engine | WASM | SIMD | Threads | Minimum Version |
-|---|---|---|---|---|---|
-| Chrome | Blink | Yes | Yes | Yes | 57+ |
-| Firefox | Gecko | Yes | Yes | Yes | 52+ |
-| Safari | WebKit | Yes | Yes | No | 11+ |
-| Edge | Blink | Yes | Yes | Yes | 16+ |
-| Brave | Blink | Yes | Yes | Yes | Current |
-| Samsung Internet | Blink | Yes | Yes | Varies | 7+ |
-
-**Note**: The committed WASM binary is compiled **without** SIMD128 intrinsics (`-msimd128`). SIMD feature detection in the benchmark reports browser SIMD capability, not whether the binary itself uses SIMD.
+- **Memory zeroization is best-effort only:** JIT optimizers can ignore C-level `volatile`, engine-internal buffer copies are inaccessible to JavaScript, and WASM linear memory is readable from same-origin scripts (e.g., via XSS). Use only for ephemeral key exchange, never long-lived secrets in browser storage.
+- **HKDF `info` uniqueness:** With a zero-length salt, cross-application key separation depends entirely on supplying a unique `info` string per application context.
+- **Timer precision & GC:** Browsers may clamp `performance.now()` to 100 µs–1 ms; `timer_precision_ms` is recorded alongside each session.
+- **No formal side-channel audit:** KAT conformance verifies algorithmic correctness only, not constant-time resistance.
 
 ---
 
-## Dataset Description
+## Dataset Files
 
-The complete telemetry dataset is committed at `performance_data/starrycrypt_telemetry_2026-05-05.csv`.
-
-| Field | Description |
-|---|---|
-| `implementation` | `"wasm"` or `"pure-js"` |
-| `total_handshake_mean` | Mean total handshake latency across timed runs (ms) |
-| `mlkem_keygen_mean` | Mean ML-KEM KeyGen latency (ms) |
-| `mlkem_encaps_mean` | Mean ML-KEM Encaps latency (ms) |
-| `mlkem_decaps_mean` | Mean ML-KEM Decaps latency (ms) |
-| `browser_name` | Browser name (e.g., `"Chrome"`, `"Safari"`) |
-| `browser_version` | Browser version string |
-| `os_name` | Operating system (e.g., `"macOS"`, `"Android"`) |
-| `device_type` | `"mobile"`, `"desktop"`, or `"tablet"` |
-| `device_model` | Device model; `[LAB]` prefix indicates controlled lab session |
-| `wasm_simd` | Browser WASM SIMD support (`true`/`false`) |
-| `wasm_threads` | Browser WASM Threads support (`true`/`false`) |
-| `wasm_bulk_memory` | Browser WASM Bulk Memory support (`true`/`false`) |
-| `baseline_mips` | JS-MIPS normalization score (xorshift throughput) |
-| `timer_precision_ms` | Effective `performance.now()` tick granularity (ms) |
-| `tab_visible` | Whether the benchmark tab was in the foreground |
-
-**Summary statistics:**
-
-| Metric | Value |
-|---|---|
-| Total sessions | 462 |
-| WASM sessions | 240 |
-| Pure JS sessions | 223 |
-| Lab sessions | 307 (67%) |
-| Field sessions | 155 (33%) |
-| Hardware configurations | 22 unique (device_model, os_name) pairs |
-| Browser engines | 3 (WebKit, Blink, Gecko) |
-
-See [`verification_report.md`](verification_report.md) for a formal audit of all reported statistics, including documented corrections.
+| File | Cohort | Rows | Notes |
+| --- | --- | ---: | --- |
+| `performance_data/starrycrypt_telemetry_2026-12-21-v3-clean.csv` | **v3 (canonical)** | 193 | Recompiled WASM, 51 cols incl. `client_handshake_mean`, `server_handshake_mean`, `key_exchange_only_mean`, `aead_match` |
+| `performance_data/starrycrypt_telemetry_2026-12-21.csv` | Mixed (legacy export) | 434 | Contains both pre- and post-recompile runs; retained for traceability |
+| `performance_data/starrycrypt_telemetry_2026-05-05.csv` | v2 (historical) | 462 | Earlier dataset audited in `verification_report.md` |
 
 ---
 
 ## Citation
 
-If you use this code, dataset, or methodology in your research, please cite:
+If you use this code, dataset, or paper in your research, please cite:
 
 ```bibtex
 @software{yasar2026starrycrypt,
   author       = {Yasar, Samin},
   title        = {{StarryCrypt-PQC}: Web-Based {ML-KEM-768} Implementation
                   and Telemetry Dataset},
-  month        = may,
+  month        = dec,
   year         = {2026},
   publisher    = {Zenodo},
-  version      = {v2.0.1},
   doi          = {10.5281/zenodo.20111815},
   url          = {https://doi.org/10.5281/zenodo.20111815}
 }
-```
 
-The associated preprint:
-
-```bibtex
 @misc{yasar2026pqcweb,
   author       = {Yasar, Samin},
-  title        = {Evaluating Web-Based Post-Quantum Cryptography:
-                  A Statistical Analysis of {ML-KEM-768} in Controlled
-                  Browser Environments},
+  title        = {StarryCrypt-PQC: Decomposed Performance Analysis of {ML-KEM-768}
+                  in Browser Runtimes --- Methodology, Pitfalls, and Empirical
+                  Findings with {FIPS} 203 Conformance Verification},
   year         = {2026},
   howpublished = {SSRN Preprint},
   doi          = {10.2139/ssrn.6744539},
@@ -238,31 +168,14 @@ The associated preprint:
 
 ## License
 
-This project is licensed under the **Apache License 2.0**. See the [LICENSE](LICENSE) file for the full text.
-
-The C implementation in `src/wasm/` is derived from [PQClean](https://github.com/PQClean/PQClean), which is also Apache 2.0 licensed. The pure JavaScript baseline uses [@noble/post-quantum](https://github.com/paulmillr/noble-post-quantum) (MIT licensed).
-
----
-
-## Acknowledgments
-
-- [CRYSTALS-Kyber / PQClean](https://github.com/PQClean/PQClean) — reference C implementation
-- [NIST Post-Quantum Cryptography Standardization](https://csrc.nist.gov/projects/post-quantum-cryptography) — standardization process and FIPS 203
-- [Emscripten](https://emscripten.org/) — C-to-WebAssembly compiler
-- [@noble/post-quantum](https://github.com/paulmillr/noble-post-quantum) — audited pure JS comparison baseline
-- [BrowserStack](https://www.browserstack.com/) — cross-browser lab environment for controlled sessions
+- **Code & repository:** [Apache License 2.0](LICENSE)
+- **Paper (v3):** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/) *(previous manuscript versions required explicit permission from the author)*
+- **Third-party components:** PQClean ML-KEM-768 core & SHA-3/SHAKE (`CC0` / Public Domain), `randombytes.c` (MIT), [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) (MIT).
 
 ---
 
-## Contact
+## Acknowledgments & Contact
 
-| Channel | Address |
-|---|---|
-| Research inquiries | research@samin-yasar.dev |
-| Bug reports and issues | [GitHub Issues](https://github.com/Samin-yasar/starrycrypt-pqc/issues) |
-| Paper | [SSRN](https://ssrn.com/abstract=6744539) |
-| Dataset DOI | [10.5281/zenodo.20111815](https://doi.org/10.5281/zenodo.20111815) |
-
----
-
-> **Disclaimer**: This is research code for evaluation and benchmarking purposes. While the implementation follows NIST FIPS 203 specifications and is derived from the audited PQClean reference library, production deployment requires independent security audits, TVLA-grade side-channel evaluation, and compliance review appropriate to the target threat model.
+- Built with [PQClean](https://github.com/PQClean/PQClean), [Emscripten](https://emscripten.org/), [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum), and [BrowserStack](https://www.browserstack.com/).
+- Research inquiries: `research@samin-yasar.dev`
+- Issues: [GitHub Issues](https://github.com/Samin-yasar/starrycrypt-pqc/issues)
